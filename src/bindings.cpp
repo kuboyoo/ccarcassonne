@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <string>
 #include <thread>
@@ -243,9 +244,20 @@ py::dict encode_positions(const py::dict& games, const Arr<int64_t>& game_index,
   });
 }
 
-py::dict play_greedy_games(int n, uint64_t seed, double epsilon, int threads) {
+// スカラーか席ごとの2要素（先手・後手）を受ける。
+std::array<double, 2> per_seat(const py::object& v, const char* msg) {
+  Arr<double> a(v);
+  need(a.size() == 1 || a.size() == 2, msg);
+  return {a.data()[0], a.data()[a.size() - 1]};
+}
+
+py::dict play_greedy_games(int n, uint64_t seed, const py::object& epsilon_arg, const py::object& cost_arg,
+                           int threads) {
   need(n >= 0, "n は0以上");
-  need(epsilon >= 0 && epsilon <= 1, "epsilon は 0〜1");
+  const auto epsilon = per_seat(epsilon_arg, "epsilon はスカラーか2要素");
+  const auto cost = per_seat(cost_arg, "meeple_cost はスカラーか2要素");
+  for (double e : epsilon) need(e >= 0 && e <= 1, "epsilon は 0〜1");
+  for (double c : cost) need(std::isfinite(c), "meeple_cost は有限の実数");
   std::vector<uint64_t> seeds(n);
   Rng master(seed);
   for (auto& s : seeds) s = master.next();
@@ -253,7 +265,7 @@ py::dict play_greedy_games(int n, uint64_t seed, double epsilon, int threads) {
   {
     py::gil_scoped_release release;
     parallel_chunks(n, worker_count(threads, n, 1), [&](int64_t lo, int64_t hi, int) {
-      for (int64_t i = lo; i < hi; ++i) play_greedy_game(seeds[i], epsilon, recs[i]);
+      for (int64_t i = lo; i < hi; ++i) play_greedy_game(seeds[i], epsilon.data(), cost.data(), recs[i]);
     });
   }
   py::ssize_t M = 0, D = 0;
@@ -322,14 +334,15 @@ PYBIND11_MODULE(_core, m) {
   m.def("encode_positions", &encode_positions, py::arg("games"), py::arg("game_index"), py::arg("ply"),
         py::arg("phase"), py::arg("syms"), py::arg("T"), py::arg("threads") = 0);
   m.def("play_greedy_games", &play_greedy_games, py::arg("n"), py::arg("seed"), py::arg("epsilon") = 0.0,
-        py::arg("threads") = 0);
+        py::arg("meeple_cost") = 0.0, py::arg("threads") = 0);
   m.def(
       "greedy_move",
-      [](const Game& g, Rng& rng, double epsilon) {
+      [](const Game& g, Rng& rng, double epsilon, double meeple_cost) {
         need(g.s.phase == AWAIT_MOVE, "置く局面ではない");
-        return greedy_move(g.s, rng, epsilon);
+        need(epsilon >= 0 && epsilon <= 1, "epsilon は 0〜1");
+        return greedy_move(g.s, rng, epsilon, meeple_cost);
       },
-      py::arg("game"), py::arg("rng"), py::arg("epsilon") = 0.0);
+      py::arg("game"), py::arg("rng"), py::arg("epsilon") = 0.0, py::arg("meeple_cost") = 0.0);
 
   m.def("pack_move", [](int x, int y, int rot, int slot) { return pack_move(x, y, rot, slot); });
   m.def("unpack_move", [](uint32_t mv) {

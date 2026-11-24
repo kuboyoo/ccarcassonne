@@ -1,6 +1,5 @@
 // 立ち上げ用の貪欲法（docs/DESIGN.md §7）。
 #pragma once
-#include <climits>
 #include <cstdint>
 #include <cstring>
 
@@ -10,22 +9,23 @@ namespace ccarcassonne {
 
 inline double uniform01(Rng& rng) { return static_cast<double>(rng.next() >> 11) * 0x1.0p-53; }
 
-// 確率 epsilon で全合法手から一様に選ぶ。そうでなければ、置いた後の「今終局したときの得点差（手番側−相手）」が
-// 最大の手（同点は一様に乱択）。AWAIT_MOVE の局面であること。
-inline uint32_t greedy_move(const State& s, Rng& rng, double epsilon) {
+// 確率 epsilon で全合法手から一様に選ぶ。そうでなければ、置いた後の「今終局したときの得点差（手番側−相手）
+// − meeple_cost × max(0, 減った自分の手持ちのミープル)」が最大の手（同点は一様に乱択）。AWAIT_MOVE の局面であること。
+inline uint32_t greedy_move(const State& s, Rng& rng, double epsilon, double meeple_cost) {
   uint32_t moves[MAX_MOVES];
   const int n = gen_moves(s, moves);
   if (epsilon > 0 && uniform01(rng) < epsilon) return moves[rng.below(n)];
   const int me = s.player;
-  int best = INT_MIN;
+  double best = 0;
   uint32_t ties = 0, pick = moves[0];
   for (int i = 0; i < n; ++i) {
     State c = s;
     apply(c, moves[i]);
     int p[2];
     projected_scores(c, p);
-    int v = p[me] - p[me ^ 1];
-    if (v > best) {
+    int spent = s.supply[me] - c.supply[me];
+    double v = p[me] - p[me ^ 1] - meeple_cost * (spent > 0 ? spent : 0);
+    if (ties == 0 || v > best) {
       best = v;
       ties = 1;
       pick = moves[i];
@@ -46,8 +46,8 @@ struct GameRecord {
   int16_t score[2];
 };
 
-// 貪欲法どうしで1局打つ。引きは draw_random（捨てつき）。捨ては種類の昇順で記録する。
-inline void play_greedy_game(uint64_t seed, double epsilon, GameRecord& rec) {
+// 貪欲法どうしで1局打つ（epsilon・meeple_cost は席ごと）。引きは draw_random（捨てつき）。捨ては種類の昇順で記録する。
+inline void play_greedy_game(uint64_t seed, const double epsilon[2], const double meeple_cost[2], GameRecord& rec) {
   Rng rng(seed);
   State s;
   init(s);
@@ -65,7 +65,7 @@ inline void play_greedy_game(uint64_t seed, double epsilon, GameRecord& rec) {
         rec.discards[nd++] = static_cast<uint8_t>(u);
         ++rec.n_discards[k];
       }
-    rec.moves[k] = greedy_move(s, rng, epsilon);
+    rec.moves[k] = greedy_move(s, rng, epsilon[s.player], meeple_cost[s.player]);
     apply(s, rec.moves[k]);
   }
   rec.score[0] = s.score[0];

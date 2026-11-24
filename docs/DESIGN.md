@@ -188,7 +188,9 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
 
 - `Game(sym=0)`、`transform_move(move, type, sym)`、`transform_type(type, sym)`
 - `encode(states, syms, T, threads=0)`、`encode_positions(games, game_index, ply, phase, syms, T, threads=0)`
-- `greedy_move(game, rng, epsilon) -> move`、`play_greedy_games(n, seed, epsilon=0.0, threads=0) -> 棋譜の束（dict）`
+- `greedy_move(game, rng, epsilon=0.0, meeple_cost=0.0) -> move`、
+  `play_greedy_games(n, seed, epsilon=0.0, meeple_cost=0.0, threads=0) -> 棋譜の束（dict）`（epsilon・meeple_cost は
+  スカラーか、席ごとの2要素（先手・後手））
 - `OBSERVATION_VERSION`、`OBSERVATION_FINGERPRINT`、`token_feature_names()`、`global_feature_names()`
 
 ## 6. 検証
@@ -229,12 +231,17 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
   初めから終局まで `ScoreLog` つきで再生し、途中で指定の局面を写し取る（局ごとにまとめない。1局面あたり約72手の再生）。
 - 手と方策の添字の対応、盤の対称による手の変換（タイル集合は反転で閉じている）。
 - 符号化の版と fingerprint（チェックポイントと棋譜に持たせる）。
-- 立ち上げ用の貪欲法（`include/ccarcassonne/greedy.h`）: `greedy_move(state, rng, epsilon)`（確率 epsilon で全合法手から
-  一様に選ぶ。そうでなければ全合法手を置き、今終局したときの得点差（手番側−相手）が最大の手。同点は一様に乱択）と、
-  貪欲法同士の対局を一括で打って棋譜の束を返す `play_greedy_games(n, seed, epsilon, threads)`。引きは `draw_random`
-  （捨てつき）で、捨ても記録する。局 i の乱数は `Rng(seed)` の i 番目の出力を種にする（スレッド数に依らず同じ棋譜）。
-  epsilon の判定は `rng.next()` の上位53bit を [0,1) の実数にして比べる（epsilon = 0 なら乱数を使わない）。
-  学習側の定点の相手（Greedy）と立ち上げデータに使う。
+- 立ち上げ用の貪欲法: `greedy_move(state, rng, epsilon, meeple_cost)`。全合法手を置き、
+  「今終局したときの得点差 − meeple_cost × その手で減る自分の手持ちのミープル数」が最大の手を選ぶ（同点は乱択、
+  確率 epsilon で一様な乱択）。meeple_cost が 0 だと置けるかぎりミープルを置いて使い切り、基準として弱すぎる
+  （学習側の実測: 手番の62%を手持ち0で迎える）。貪欲法同士の対局を一括で打って棋譜の束を返す
+  `play_greedy_games(n, seed, epsilon, meeple_cost, threads)` も持つ。meeple_cost と epsilon は席ごとに変えられる（総当たり用。
+  席ごとの勝敗は棋譜の束の final_scores から分かる）。学習側の定点の相手（Greedy）と立ち上げデータに使う。
+  - 実装は `include/ccarcassonne/greedy.h`。「減る手持ちのミープル数」は max(0, 置く前の手持ち − 置いた後の手持ち)
+    （置いたミープルが完成で即座に戻る手は 0。meeple_cost は実数で、0 なら費用なし）。
+  - epsilon の判定は `rng.next()` の上位53bit を [0,1) の実数にして比べる（epsilon = 0 なら乱数を使わない）。
+  - `play_greedy_games` の引きは `draw_random`（捨てつき）で、捨ても記録する（手ごとに種類の昇順）。局 i の乱数は
+    `Rng(seed)` の i 番目の出力を種にする（スレッド数に依らず同じ棋譜）。
 
 ## 8. 木探索（M3）
 
@@ -275,3 +282,23 @@ CMake を正とし、Python の拡張は同じ CMakeLists から作る（scikit-
 合法手生成（中盤、約35手）は約55 ns。Python binding 経由の乱択（`legal_moves` → `apply_trusted`）は約1.1万局/秒。
 
 参考: carcassonne-research の Python 版は約350局/秒（乱択）。
+
+### M2 の計測（2026-11-25、24コア。ほかのジョブで負荷平均 4〜23 と揺れていたので、絶対値は控えめに読む）
+
+`pytest -m performance`（拡張は portable の `-O3`）。中盤（30手目）の局面、T=128、sym は乱択。
+
+| 項目 | 1スレッド | 全スレッド |
+|---|---|---|
+| `encode` | 15.8万局面/秒（負荷平均16）、10.9万（負荷平均23） | 81万局面/秒（負荷平均16）、22万（負荷平均23） |
+| `encode_positions`（1局面ごとに終局まで再生） | 4.4万局面/秒、3.0万 | 28万局面/秒、10万 |
+| `play_greedy_games`（meeple_cost=0） | 1,083局/秒、724 | 1.08万局/秒、3,545 |
+
+- 通常の `apply` は M2 で遅くなっていない: 得点の記録はテンプレートで分けてあり、`apply` の機械語は M1 と同じ大きさ
+  （0xf8b バイト、レジスタの割り当てだけが違う）。同じ3万局を打つ固定量の計測（同じ CPU に固定、5回の最小）で
+  M1 0.8536 秒・M2 0.8539 秒。
+- `bench_playout`（時間で区切る）は、負荷平均4のとき M1 の実行ファイル 266万手/秒に対して M2 253万手/秒と約5%低く
+  出た。違いは `apply` ではなくベンチの `main` のインライン展開（`main` の機械語の大きさが変わる）で、負荷が戻った
+  後の計測では大小が逆転するほど揺れた（180万〜265万）。静かなときに測り直す。
+- 貪欲法の meeple_cost（各200局の自己対局、`play_greedy_games`）: 手持ち0で迎える手番の割合は 費用0 で62%、
+  0.5 で57.5%、1.0 で53%、3.0 で14%。費用0 の貪欲法との対局（1000局、先後半々）の勝率は 0.25 で54.4%、
+  0.5 で54.4%、1.0 で55.6%、2.0 で60.6%。

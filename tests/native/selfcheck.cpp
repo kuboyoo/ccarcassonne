@@ -165,7 +165,8 @@ static void check_encode(const State& s, int sym, const AuxSource* aux) {
 // 貪欲法の1局を束にして、途中の局面を再生・符号化する。
 static void check_replay(uint64_t seed, Rng& rng) {
   static GameRecord rec;
-  play_greedy_game(seed, 0.1, rec);
+  const double epsilon[2] = {0.1, 0.0}, cost[2] = {0.0, 0.5};
+  play_greedy_game(seed, epsilon, cost, rec);
   int32_t game_offsets[2] = {0, rec.n_moves}, discard_offsets[MAX_TILES + 1] = {0};
   for (int k = 0; k < rec.n_moves; ++k) discard_offsets[k + 1] = discard_offsets[k] + rec.n_discards[k];
   GameBundle b{rec.draws, rec.discards, discard_offsets, rec.moves, game_offsets, rec.score, 1};
