@@ -14,6 +14,9 @@
 
 namespace ccarcassonne {
 
+// 葉の対称（docs/SEARCH.md §2）: NONE は常に 0、SEARCH は set_root ごとに1つ乱択して全部の葉に、LEAF は葉ごとに乱択。
+enum class SymMode : uint8_t { NONE = 0, SEARCH = 1, LEAF = 2 };
+
 struct SearchConfig {
   int slots = 1;
   int leaf_batch = 8;
@@ -24,7 +27,7 @@ struct SearchConfig {
   double pw_alpha = 0.5;
   double dirichlet_total_alpha = 10.83;  // α = これ ÷ 合法手の数
   double dirichlet_epsilon = 0.25;
-  bool random_sym = true;
+  SymMode sym_mode = SymMode::SEARCH;
   int token_multiple = 32;
   bool root_expand_all = false;  // 根の評価の直後に根の全合法手を1回ずつ訪れる
 
@@ -124,6 +127,7 @@ struct SearchSlot {
   std::vector<float> root_priors;  // 雑音を足す前
   std::vector<int32_t> legal;      // 符号化の作業領域
   Rng rng, sym_rng;
+  uint8_t search_sym = 0;  // SymMode::SEARCH のときの、この探索の sym
   int simulations = 0, started = 0, done = 0;
   float raw_value = 0;
   bool searching = false, noise = false;
@@ -137,6 +141,7 @@ struct SearchSlot {
     root_priors.clear();
     rng = Rng(seed);
     sym_rng = Rng(Rng(seed ^ 0xD1B54A32D192ED03ull).next());
+    search_sym = static_cast<uint8_t>(sym_rng.below(NUM_SYMS));
     simulations = sims;
     started = done = 0;
     raw_value = 0;
@@ -205,7 +210,9 @@ struct SearchSlot {
       else
         ++nodes[st >> 1].vl;
     }
-    const uint8_t sym = cfg.random_sym ? static_cast<uint8_t>(sym_rng.below(NUM_SYMS)) : 0;
+    const uint8_t sym = cfg.sym_mode == SymMode::LEAF     ? static_cast<uint8_t>(sym_rng.below(NUM_SYMS))
+                        : cfg.sym_mode == SymMode::SEARCH ? search_sym
+                                                          : 0;
     leaves.push_back(Leaf{s, target, static_cast<int32_t>(begin), static_cast<int32_t>(path.size() - begin), sym});
   }
 

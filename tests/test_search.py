@@ -54,7 +54,7 @@ def r1():
 
 def test_config_defaults():
     c = cc.SearchConfig()
-    assert (c.slots, c.leaf_batch, c.threads, c.token_multiple, c.random_sym) == (1, 8, 0, 32, True)
+    assert (c.slots, c.leaf_batch, c.threads, c.token_multiple, c.sym_mode) == (1, 8, 0, 32, "search")
     assert (c.c_puct, c.fpu_reduction, c.pw_c, c.pw_alpha) == (1.5, 0.2, 1.0, 0.5)
     assert (c.dirichlet_total_alpha, c.dirichlet_epsilon) == pytest.approx((10.83, 0.25))
     assert c.root_expand_all is False
@@ -63,11 +63,17 @@ def test_config_defaults():
     for bad in (dict(slots=0), dict(leaf_batch=0), dict(token_multiple=0), dict(dirichlet_epsilon=1.5)):
         with pytest.raises(ValueError):
             cc.SearchSession(cc.SearchConfig(**bad))
+    for mode in ("none", "search", "leaf"):
+        assert cc.SearchConfig(sym_mode=mode).sym_mode == mode
+    with pytest.raises(ValueError):
+        cc.SearchConfig(sym_mode="random")
+    with pytest.raises(ValueError):
+        c.sym_mode = "Leaf"
 
 
 def test_first_collect_is_root_and_matches_encode():
     g = midgame(1)
-    s = cc.SearchSession(cc.SearchConfig(slots=2, random_sym=True, token_multiple=32))
+    s = cc.SearchSession(cc.SearchConfig(slots=2, sym_mode="leaf", token_multiple=32))
     s.set_root(1, g, 10, False, 5)
     b = s.collect()
     for k in OBS_KEYS + ("phase", "sym", "slots"):
@@ -275,11 +281,37 @@ def test_deterministic_across_threads_and_slots(expand):
     assert stats_of(b, 0)[1] != a[0][1]
 
 
-def test_random_sym_does_not_change_search():
+def test_sym_mode_does_not_change_search():
     g = midgame(4)
-    a = search(g, 300, random_sym=False)
-    b = search(g, 300, random_sym=True)
-    assert stats_of(a, 0) == stats_of(b, 0)
+    a = search(g, 300, sym_mode="none")
+    for mode in ("search", "leaf"):
+        assert stats_of(search(g, 300, sym_mode=mode), 0) == stats_of(a, 0)
+
+
+def collect_syms(mode, game, seed, sims=60):
+    """1回の探索の全部の葉の sym（集めた順）。"""
+    s = cc.SearchSession(cc.SearchConfig(sym_mode=mode, leaf_batch=4))
+    s.set_root(0, game, sims, False, seed)
+    syms = []
+    while not s.all_done():
+        b = s.collect()
+        syms += b["sym"].tolist()
+        s.apply(*fixed_eval(b))
+    return syms
+
+
+def test_sym_mode_assigns_syms():
+    """none は常に 0、search は1回の探索の全部の葉で同じ（set_root し直すと変わりうる）、leaf は葉ごとに変わる。"""
+    g = midgame(5)
+    assert set(collect_syms("none", g, 1)) == {0}
+    per_search = set()
+    for seed in range(20):
+        syms = collect_syms("search", g, seed)
+        assert len(syms) > 1 and len(set(syms)) == 1
+        per_search.add(syms[0])
+    assert len(per_search) >= 4
+    assert len(set(collect_syms("leaf", g, 1))) >= 4
+    assert collect_syms("search", g, 7) == collect_syms("search", g, 7)  # 決定的
 
 
 def sym_xy(x, y, sym):
@@ -294,7 +326,7 @@ def test_priors_map_to_moves_under_sym():
     seen = set()
     for seed in range(40):
         g = midgame(30 + seed % 5)
-        s = cc.SearchSession(cc.SearchConfig(random_sym=True))
+        s = cc.SearchSession(cc.SearchConfig(sym_mode="leaf"))
         s.set_root(0, g, 1, False, seed)
         b = s.collect()
         sym = int(b["sym"][0])

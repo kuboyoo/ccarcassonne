@@ -63,7 +63,12 @@
 自前で作る（標準ライブラリの分布は実装依存なので使わない）。
 
 乱数: slot ごとに `set_root` の seed から2本作る。探索の乱数（引きの標本・雑音）と、葉の `sym` の乱数を分けるので、
-`random_sym` の有無で探索の木は変わらない（評価器が sym に依らなければ根の統計がビット一致）。
+`sym_mode` で探索の木は変わらない（評価器が sym に依らなければ根の統計がビット一致）。
+
+葉の対称 `sym_mode`: `"search"`（既定）は `set_root` のたびに sym の乱数で sym を1つ決め、その探索の全部の葉（根の評価を含む）に
+同じ sym を使う。`"none"` は常に sym 0、`"leaf"` は葉ごとに乱択（比較実験用）。葉ごとに変えると、兄弟の手の比較に sym ごとの
+価値のずれ（網の8対称での標準偏差 約0.027）が雑音として乗り、学習側の実測で同じ網・同じ探索数の対 Greedy の得点率が
+0.885 → 0.770（1手読み）、0.865 → 0.680（200探索）に落ちたため、1回の探索の中では sym を揃える。
 
 置けないタイルの捨ては探索の中では近似する（`docs/DESIGN.md` §5。`draw(type)` と `chance_outcomes`）。
 実際の対局の進行は厳密。
@@ -89,8 +94,8 @@ while not session.all_done():
 - 返す束（dict、numpy）: 観測（`docs/OBSERVATION.md` の `encode` と同じ `tokens`・`coords`・`features`・`n_tokens`・
   `n_frontier`・`globals`。T は束の中の最大トークン数を `token_multiple` の倍数へ切り上げ）、`legal_ids` と
   `legal_offsets`（置いた直後の葉は空）、葉ごとの `phase`（uint8。AWAIT_DRAW = 置いた直後で価値だけ、AWAIT_MOVE = 方策と価値）、
-  `sym`（uint8）、`slots`（int32、葉の slot 番号）。葉は slot の昇順、slot の中は集めた順。`random_sym` が真なら葉ごとに
-  sym を乱択する（偽なら 0）。`legal_ids` は sym をかけた後の添字だが、並びはその葉の局面の `gen_moves` と同じ順。
+  `sym`（uint8、葉ごと）、`slots`（int32、葉の slot 番号）。葉は slot の昇順、slot の中は集めた順。sym は `sym_mode` で決まる
+  （`"search"` なら同じ探索の葉はすべて同じ sym）。`legal_ids` は sym をかけた後の添字だが、並びはその葉の局面の `gen_moves` と同じ順。
   葉を出す slot がなければ空の束（B = 0、T = `token_multiple`）を返す。
 - `apply(priors, values)`: `priors` は `legal_ids` と同じ並び・同じ長さの平らな float32（合法手の中で正規化済み、0 以上）、
   `values` は葉ごとの float32（[−1, 1]、その葉の局面の手番側から見た値）。`priors` の並びは辺（`gen_moves` の順）へそのまま
@@ -118,7 +123,7 @@ while not session.all_done():
 | `pw_c`, `pw_alpha` | 1.0, 0.5 | 引きの子の上限 `ceil(pw_c · N^pw_alpha)` |
 | `dirichlet_total_alpha` | 10.83 | 根の雑音の濃度の合計（α = これ ÷ 合法手の数） |
 | `dirichlet_epsilon` | 0.25 | 根の雑音の割合 |
-| `random_sym` | True | 葉ごとに sym を乱択する |
+| `sym_mode` | `"search"` | 葉の対称: `"none"`（常に 0）・`"search"`（`set_root` ごとに1つ乱択し、その探索の全部の葉に使う）・`"leaf"`（葉ごとに乱択。比較実験用）。文字列で受け、不正な値はエラー |
 | `root_expand_all` | False | 根の評価の直後に根の全合法手を1回ずつ訪れる（§2「根の全展開」） |
 | `token_multiple` | 32 | T をこの倍数へ切り上げる |
 
@@ -144,7 +149,7 @@ while not session.all_done():
 - 符号: 最後の1手で勝ちが決まる局面で勝つ手の Q が +1 に近く訪問が集まる。2手先の終局で相手番の節点の符号も確かめる。
 - 決定性: 同じ seed なら、スレッド数・slot の割り当てを変えても根の統計がビット一致。
 - `root_moves` が `legal_moves()` と完全一致。sym つきの葉で `legal_ids` が `gen_moves` の順で、`priors` が辺へ正しく対応する。
-- `random_sym` の有無で根の訪問数が同じ。雑音を切ると根の事前確率が評価器の値と一致し、入れると訪問が変わる。
+- `sym_mode` の3つで根の訪問数が同じ。`"search"` では1回の探索の全部の葉の sym が同じで、`set_root` し直すと変わりうる。雑音を切ると根の事前確率が評価器の値と一致し、入れると訪問が変わる。
 - slot ごとの完了: 探索数の違う slot・未設定の slot が混ざっても、終えた slot を `set_root` し直しながら正しく回る。
 - 根の全展開: 根の全合法手の訪問数が1以上。合法手の数が `simulations` を超える局面では全合法手が訪問1で、
   `simulations(slot)` が合法手の数。終局する手だけの局面（最後の1手）では各手の Q が厳密な値。不変条件と決定性

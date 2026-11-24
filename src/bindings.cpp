@@ -305,6 +305,14 @@ py::dict play_greedy_games(int n, uint64_t seed, const py::object& epsilon_arg, 
   return out;
 }
 
+constexpr const char* SYM_MODE_NAMES[] = {"none", "search", "leaf"};
+
+SymMode parse_sym_mode(const std::string& v) {
+  for (int i = 0; i < 3; ++i)
+    if (v == SYM_MODE_NAMES[i]) return static_cast<SymMode>(i);
+  throw py::value_error("sym_mode は \"none\"・\"search\"・\"leaf\"");
+}
+
 // 探索のセッション（docs/SEARCH.md §3）。collect の後は apply まで collect・set_root を受けない。
 struct PySearchSession {
   SearchSession s;
@@ -445,15 +453,15 @@ PYBIND11_MODULE(_core, m) {
 
   py::class_<SearchConfig>(m, "SearchConfig")
       .def(py::init([](int slots, int leaf_batch, int threads, double c_puct, double fpu_reduction, double pw_c,
-                       double pw_alpha, double dirichlet_total_alpha, double dirichlet_epsilon, bool random_sym,
+                       double pw_alpha, double dirichlet_total_alpha, double dirichlet_epsilon, const std::string& sym_mode,
                        int token_multiple, bool root_expand_all) {
              return SearchConfig{slots, leaf_batch, threads, c_puct, fpu_reduction, pw_c, pw_alpha,
-                                 dirichlet_total_alpha, dirichlet_epsilon, random_sym, token_multiple,
+                                 dirichlet_total_alpha, dirichlet_epsilon, parse_sym_mode(sym_mode), token_multiple,
                                  root_expand_all};
            }),
            py::kw_only(), py::arg("slots") = 1, py::arg("leaf_batch") = 8, py::arg("threads") = 0,
            py::arg("c_puct") = 1.5, py::arg("fpu_reduction") = 0.2, py::arg("pw_c") = 1.0, py::arg("pw_alpha") = 0.5,
-           py::arg("dirichlet_total_alpha") = 10.83, py::arg("dirichlet_epsilon") = 0.25, py::arg("random_sym") = true,
+           py::arg("dirichlet_total_alpha") = 10.83, py::arg("dirichlet_epsilon") = 0.25, py::arg("sym_mode") = "search",
            py::arg("token_multiple") = 32, py::arg("root_expand_all") = false)
       .def_readwrite("slots", &SearchConfig::slots)
       .def_readwrite("leaf_batch", &SearchConfig::leaf_batch)
@@ -464,7 +472,9 @@ PYBIND11_MODULE(_core, m) {
       .def_readwrite("pw_alpha", &SearchConfig::pw_alpha)
       .def_readwrite("dirichlet_total_alpha", &SearchConfig::dirichlet_total_alpha)
       .def_readwrite("dirichlet_epsilon", &SearchConfig::dirichlet_epsilon)
-      .def_readwrite("random_sym", &SearchConfig::random_sym)
+      .def_property(
+          "sym_mode", [](const SearchConfig& c) { return std::string(SYM_MODE_NAMES[static_cast<int>(c.sym_mode)]); },
+          [](SearchConfig& c, const std::string& v) { c.sym_mode = parse_sym_mode(v); })
       .def_readwrite("token_multiple", &SearchConfig::token_multiple)
       .def_readwrite("root_expand_all", &SearchConfig::root_expand_all);
 
