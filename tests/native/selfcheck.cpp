@@ -1,6 +1,7 @@
 // 乱択の対局で不変条件を確かめる（docs/DESIGN.md §6-6）。ASan/UBSan でも回す。
 // 得点の記録つきの apply が通常の apply と同じ局面を作ること、符号化・棋譜の再生・貪欲法も回す。
 // 木探索（docs/SEARCH.md §4）: 多スレッドの collect/apply を不変条件つきで反復し、1スレッドの結果とビット一致を確かめる。
+// 終盤の読み切り（docs/SOLVER.md「検証」）: スレッド数・枝刈りの有無で結果がビット一致し、証明と厳密値が整合する。
 // TSan（CCARCASSONNE_TSAN=ON）でも回す。
 #include <cstdio>
 #include <cstdlib>
@@ -11,6 +12,7 @@
 #include "ccarcassonne/greedy.h"
 #include "ccarcassonne/observation.h"
 #include "ccarcassonne/search.h"
+#include "ccarcassonne/solver.h"
 #include "fixed_evaluator.h"
 
 using namespace ccarcassonne;
@@ -251,6 +253,42 @@ static void check_search(int rounds, Rng& rng) {
   }
 }
 
+static bool same_result(const SolveResult& a, const SolveResult& b) {
+  return a.status == b.status && a.best_move == b.best_move &&
+         std::memcmp(&a.win_prob, &b.win_prob, sizeof(double)) == 0 &&
+         std::memcmp(&a.expected_score_diff, &b.expected_score_diff, sizeof(double)) == 0;
+}
+
+// 乱択と貪欲法で山札が r（0〜2）枚まで進めた局面を読み切る。
+static void check_solver(Rng& rng) {
+  const int r = static_cast<int>(rng.below(3));
+  State s;
+  init(s);
+  for (;;) {
+    draw_random(s, rng);
+    if (s.n_remaining <= r) break;
+    apply(s, rng.below(2) ? random_move(s, rng) : greedy_move(s, rng, 0.0, 2.5));
+    if (s.phase == OVER) init(s);
+  }
+  SolveConfig cfg;
+  cfg.score_diff = rng.below(2);
+  const SolveResult ref = solve(s, cfg);
+  CHECK(ref.status != SolveStatus::TIMEOUT && ref.status != SolveStatus::UNPROVEN);
+  CHECK((ref.status == SolveStatus::PROVEN_WIN) == (ref.win_prob == 1.0));
+  CHECK((ref.status == SolveStatus::PROVEN_LOSS) == (ref.win_prob == 0.0));
+  for (int threads : {3, 1})
+    for (bool prune : {true, false}) {
+      SolveConfig c = cfg;
+      c.threads = threads;
+      c.prune = prune;
+      CHECK(same_result(solve(s, c), ref));
+    }
+  SolveConfig proof = cfg;
+  proof.exact = false;
+  const SolveResult p = solve(s, proof);
+  CHECK(p.status == (ref.status == SolveStatus::SOLVED ? SolveStatus::UNPROVEN : ref.status));
+}
+
 int main(int argc, char** argv) {
   int games = argc > 1 ? std::atoi(argv[1]) : 10000;
   for (auto& v : grid) v = -1;
@@ -283,6 +321,7 @@ int main(int argc, char** argv) {
     }
     if (g_game % 50 == 0) check_replay(rng.next(), rng);
     if (g_game % 100 == 0) check_search(40, rng);
+    if (g_game % 20 == 0) check_solver(rng);
     CHECK(s.n_tiles + discarded == TOTAL_TILES);
   }
   std::printf("selfcheck ok: %d games, %ld moves\n", games, moves);

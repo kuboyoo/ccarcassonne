@@ -15,7 +15,7 @@ inline uint32_t greedy_move(const State& s, Rng& rng, double epsilon, double mee
   if (epsilon > 0 && uniform01(rng) < epsilon) return moves[rng.below(n)];
   const int me = s.player;
   double best = 0;
-  uint32_t ties = 0, pick = moves[0];
+  uint32_t ties = 0, pick = 0;  // 最初の手で必ず上書きする
   for (int i = 0; i < n; ++i) {
     State c = s;
     apply(c, moves[i]);

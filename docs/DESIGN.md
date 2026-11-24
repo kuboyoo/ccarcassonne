@@ -207,8 +207,8 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
 
 仕様は `docs/SOLVER.md`「API」。
 
-- `solve(game, max_ms, threads, max_nodes=0, exact=True, prune=True, moves=None) -> dict`（終盤の読み切り。GIL 解放）、
-  `solve_batch(games, max_ms, threads, max_nodes=0, exact=True) -> dict`（局面ごとに並列）
+- `solve(game, max_ms, threads, max_nodes=0, exact=True, score_diff=True, prune=True, moves=None) -> dict`（終盤の読み切り。GIL 解放）、
+  `solve_batch(games, max_ms, threads, max_nodes=0, exact=True, score_diff=True) -> dict`（局面ごとに並列）
 - 状態の定数 `PROVEN_WIN`・`PROVEN_LOSS`・`SOLVED`・`TIMEOUT`・`UNPROVEN`
 
 ## 6. 検証

@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
@@ -17,6 +18,7 @@
 #include "ccarcassonne/greedy.h"
 #include "ccarcassonne/observation.h"
 #include "ccarcassonne/search.h"
+#include "ccarcassonne/solver.h"
 
 namespace py = pybind11;
 using namespace ccarcassonne;
@@ -305,6 +307,86 @@ py::dict play_greedy_games(int n, uint64_t seed, const py::object& epsilon_arg, 
   return out;
 }
 
+// 終盤の読み切り（docs/SOLVER.md「API」）。
+SolveConfig solve_config(const State& s, int64_t max_ms, int threads, int64_t max_nodes, bool exact, bool score_diff,
+                         bool prune) {
+  need(s.phase == AWAIT_MOVE, "読み切りは AWAIT_MOVE の局面");
+  need(s.n_remaining <= SOLVE_MAX_DECK, "読み切りは山札が10枚以下の局面");
+  need(max_ms >= 0 && max_nodes >= 0 && threads >= 0, "max_ms・max_nodes・threads は0以上");
+  SolveConfig cfg;
+  cfg.max_ms = max_ms;
+  cfg.max_nodes = max_nodes;
+  cfg.threads = threads;
+  cfg.exact = exact;
+  cfg.score_diff = score_diff;
+  cfg.prune = prune;
+  return cfg;
+}
+
+py::dict solve_py(const Game& g, int64_t max_ms, int threads, int64_t max_nodes, bool exact, bool score_diff,
+                  bool prune, const py::object& moves) {
+  SolveConfig cfg = solve_config(g.s, max_ms, threads, max_nodes, exact, score_diff, prune);
+  if (!moves.is_none()) {
+    for (auto m : moves) {
+      const uint32_t mv = m.cast<uint32_t>();
+      need(is_legal(g.s, mv), "moves に合法でない手がある");
+      need(std::find(cfg.moves.begin(), cfg.moves.end(), mv) == cfg.moves.end(), "moves に同じ手がある");
+      cfg.moves.push_back(mv);
+    }
+    need(!cfg.moves.empty(), "moves が空");
+  }
+  SolveResult r;
+  {
+    py::gil_scoped_release release;
+    r = solve(g.s, cfg);
+  }
+  py::dict d;
+  d["status"] = static_cast<int>(r.status);
+  d["best_move"] = r.best_move < 0 ? py::object(py::none()) : py::object(py::int_(r.best_move));
+  d["win_prob"] = r.win_prob;
+  d["expected_score_diff"] = r.expected_score_diff;
+  d["nodes"] = r.nodes;
+  d["elapsed_ms"] = r.elapsed_ms;
+  return d;
+}
+
+py::dict solve_batch(py::sequence games, int64_t max_ms, int threads, int64_t max_nodes, bool exact, bool score_diff) {
+  const py::ssize_t B = static_cast<py::ssize_t>(py::len(games));
+  std::vector<const State*> ptr(B);
+  SolveConfig cfg;
+  for (py::ssize_t i = 0; i < B; ++i) {
+    ptr[i] = &games[i].cast<const Game&>().s;
+    cfg = solve_config(*ptr[i], max_ms, 1, max_nodes, exact, score_diff, true);
+  }
+  need(threads >= 0, "threads は0以上");
+  Arr<int8_t> status(B);
+  Arr<int64_t> best(B), nodes(B);
+  Arr<double> win(B), diff(B), ms(B);
+  {
+    py::gil_scoped_release release;
+    std::atomic<int64_t> next{0};
+    parallel_chunks(B, worker_count(threads, B, 1), [&](int64_t, int64_t, int) {
+      for (int64_t i; (i = next.fetch_add(1)) < B;) {
+        const SolveResult r = solve(*ptr[i], cfg);
+        status.mutable_data()[i] = static_cast<int8_t>(r.status);
+        best.mutable_data()[i] = r.best_move;
+        win.mutable_data()[i] = r.win_prob;
+        diff.mutable_data()[i] = r.expected_score_diff;
+        nodes.mutable_data()[i] = r.nodes;
+        ms.mutable_data()[i] = r.elapsed_ms;
+      }
+    });
+  }
+  py::dict d;
+  d["status"] = status;
+  d["best_move"] = best;
+  d["win_prob"] = win;
+  d["expected_score_diff"] = diff;
+  d["nodes"] = nodes;
+  d["elapsed_ms"] = ms;
+  return d;
+}
+
 constexpr const char* SYM_MODE_NAMES[] = {"none", "search", "leaf"};
 
 SymMode parse_sym_mode(const std::string& v) {
@@ -450,6 +532,16 @@ PYBIND11_MODULE(_core, m) {
         return greedy_move(g.s, rng, epsilon, meeple_cost);
       },
       py::arg("game"), py::arg("rng"), py::arg("epsilon") = 0.0, py::arg("meeple_cost") = 0.0);
+
+  m.attr("PROVEN_WIN") = static_cast<int>(SolveStatus::PROVEN_WIN);
+  m.attr("PROVEN_LOSS") = static_cast<int>(SolveStatus::PROVEN_LOSS);
+  m.attr("SOLVED") = static_cast<int>(SolveStatus::SOLVED);
+  m.attr("TIMEOUT") = static_cast<int>(SolveStatus::TIMEOUT);
+  m.attr("UNPROVEN") = static_cast<int>(SolveStatus::UNPROVEN);
+  m.def("solve", &solve_py, py::arg("game"), py::arg("max_ms"), py::arg("threads"), py::arg("max_nodes") = 0,
+        py::arg("exact") = true, py::arg("score_diff") = true, py::arg("prune") = true, py::arg("moves") = py::none());
+  m.def("solve_batch", &solve_batch, py::arg("games"), py::arg("max_ms"), py::arg("threads"), py::arg("max_nodes") = 0,
+        py::arg("exact") = true, py::arg("score_diff") = true);
 
   py::class_<SearchConfig>(m, "SearchConfig")
       .def(py::init([](int slots, int leaf_batch, int threads, double c_puct, double fpu_reduction, double pw_c,
