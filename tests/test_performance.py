@@ -116,3 +116,26 @@ def test_search_speed():
               f"{done / dt:.0f} simulations/s ({done / (dt - t_eval):.0f} without the numpy evaluator), "
               f"RSS +{rss:.0f} KB/slot")
         del s
+
+
+def test_solver_speed():
+    """docs/SOLVER.md「採用の前に測ること」の軽い版（公式の貪欲法の対局の終盤、r ≤ 3 で r ごとに40局面、上限3秒）。
+    詳しくは bench/solver_endgame.py。"""
+    import numpy as np
+
+    rng = cc.Rng(5)
+    positions = {r: [] for r in (1, 2, 3)}
+    while min(len(v) for v in positions.values()) < 40:
+        g = cc.Game()
+        while g.phase != cc.OVER:
+            g.draw_random(rng)
+            r = sum(g.remaining)
+            if r in positions and len(positions[r]) < 40:
+                positions[r].append(g.copy())
+            g.apply(cc.greedy_move(g, rng, 0.05, 2.5))
+    for r, ps in positions.items():
+        for exact in (False, True):
+            for threads in (1, 0):
+                ms = [cc.solve(g, 3000, threads, exact=exact, score_diff=False)["elapsed_ms"] for g in ps]
+                print(f"\nsolve r={r} {'win' if exact else 'proof'} threads={threads}: "
+                      f"median {np.median(ms):.1f} ms, 90% {np.percentile(ms, 90):.1f} ms, max {max(ms):.1f} ms")
