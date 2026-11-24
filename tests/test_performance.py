@@ -78,3 +78,41 @@ def test_play_greedy_games_speed():
     one = _rate(lambda: cc.play_greedy_games(64, seed=1, epsilon=0.0, threads=1), 64)
     full = _rate(lambda: cc.play_greedy_games(512, seed=1, epsilon=0.0, threads=0), 512)
     print(f"\nplay_greedy_games: {one:.0f} games/s (1 thread), {full:.0f} games/s (all threads)")
+
+
+def _rss_kb() -> int:
+    with open("/proc/self/status") as f:
+        for line in f:
+            if line.startswith("VmRSS:"):
+                return int(line.split()[1])
+    raise RuntimeError
+
+
+def test_search_speed():
+    """docs/SEARCH.md §5: 決まった評価器（numpy）で collect＋apply の 探索/秒（葉の符号化を含む）と 1 slot あたりのメモリ。"""
+    from search_helpers import fixed_eval
+
+    slots, sims = 256, 800
+    roots = _midgame_states(slots)
+    for threads in (1, 8, 0):
+        before = _rss_kb()
+        s = cc.SearchSession(cc.SearchConfig(slots=slots, leaf_batch=8, threads=threads))
+        done = 0
+        t_eval = 0.0
+        t0 = time.perf_counter()
+        while time.perf_counter() - t0 < 2.0:
+            for i, g in enumerate(roots):
+                s.set_root(i, g, sims, True, done + i)
+            while not s.all_done():
+                b = s.collect()
+                t1 = time.perf_counter()
+                p, v = fixed_eval(b)
+                t_eval += time.perf_counter() - t1
+                s.apply(p, v)
+            done += slots * sims
+        dt = time.perf_counter() - t0
+        rss = (_rss_kb() - before) / slots
+        print(f"\nsearch (mid-game, {slots} slots x {sims} sims, leaf_batch 8, threads {threads}): "
+              f"{done / dt:.0f} simulations/s ({done / (dt - t_eval):.0f} without the numpy evaluator), "
+              f"RSS +{rss:.0f} KB/slot")
+        del s

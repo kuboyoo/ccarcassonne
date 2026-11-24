@@ -74,6 +74,9 @@ struct Rng {
   uint32_t below(uint32_t n) { return static_cast<uint32_t>((static_cast<unsigned __int128>(next()) * n) >> 64); }
 };
 
+// [0, 1) の一様な実数（上位53bit）。
+inline double uniform01(Rng& rng) { return static_cast<double>(rng.next() >> 11) * 0x1.0p-53; }
+
 // ---- 手とセル ----------------------------------------------------------------
 
 inline uint16_t make_cell(int x, int y) { return static_cast<uint16_t>(((y + 128) << 8) | (x + 128)); }

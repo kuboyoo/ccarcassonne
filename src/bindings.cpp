@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -15,6 +16,7 @@
 #include "ccarcassonne/engine.h"
 #include "ccarcassonne/greedy.h"
 #include "ccarcassonne/observation.h"
+#include "ccarcassonne/search.h"
 
 namespace py = pybind11;
 using namespace ccarcassonne;
@@ -303,6 +305,103 @@ py::dict play_greedy_games(int n, uint64_t seed, const py::object& epsilon_arg, 
   return out;
 }
 
+// 探索のセッション（docs/SEARCH.md §3）。collect の後は apply まで collect・set_root を受けない。
+struct PySearchSession {
+  SearchSession s;
+  bool awaiting_apply = false;
+  std::vector<int64_t> offsets;  // 直前の束の legal_offsets
+
+  explicit PySearchSession(const SearchConfig& cfg) : s(checked(cfg)) {}
+  static const SearchConfig& checked(const SearchConfig& cfg) {
+    if (const char* err = cfg.invalid()) throw py::value_error(err);
+    return cfg;
+  }
+
+  void check_slot(int slot) const { need(slot >= 0 && slot < s.num_slots(), "slot が範囲外"); }
+
+  void set_root(int slot, const Game& g, int simulations, bool noise, uint64_t seed) {
+    if (awaiting_apply) throw std::runtime_error("collect の後は apply を先に呼ぶ");
+    check_slot(slot);
+    need(g.s.phase == AWAIT_MOVE, "根は AWAIT_MOVE の局面");
+    need(simulations >= 1, "simulations は1以上");
+    s.set_root(slot, g.s, simulations, noise, seed);
+  }
+
+  py::dict collect() {
+    if (awaiting_apply) throw std::runtime_error("collect の後は apply を先に呼ぶ");
+    int B, T;
+    {
+      py::gil_scoped_release release;
+      B = s.collect();
+      T = s.tokens_needed();
+    }
+    Outputs out(B, T, false);
+    Arr<int64_t> off(B + 1);
+    s.legal_offsets(off.mutable_data());
+    offsets.assign(off.data(), off.data() + B + 1);
+    Arr<int32_t> ids(static_cast<py::ssize_t>(offsets.back())), slot_of(B);
+    Arr<uint8_t> phase(B), sym(B);
+    {
+      int32_t* ids_p = ids.mutable_data();
+      int32_t* slot_p = slot_of.mutable_data();
+      uint8_t* phase_p = phase.mutable_data();
+      uint8_t* sym_p = sym.mutable_data();
+      py::gil_scoped_release release;
+      s.encode(T, [&](int i) { return out.row(i, T); }, offsets.data(), ids_p, phase_p, sym_p, slot_p);
+    }
+    awaiting_apply = true;
+    py::dict d;
+    d["tokens"] = out.tokens;
+    d["coords"] = out.coords;
+    d["features"] = out.features;
+    d["n_tokens"] = out.n_tokens;
+    d["n_frontier"] = out.n_frontier;
+    d["globals"] = out.globals;
+    d["legal_ids"] = ids;
+    d["legal_offsets"] = off;
+    d["phase"] = phase;
+    d["sym"] = sym;
+    d["slots"] = slot_of;
+    return d;
+  }
+
+  Arr<int32_t> apply(const Arr<float>& priors, const Arr<float>& values) {
+    if (!awaiting_apply) throw std::runtime_error("apply の前に collect を呼ぶ");
+    const py::ssize_t B = static_cast<py::ssize_t>(offsets.size()) - 1;
+    need(priors.ndim() == 1 && priors.size() == offsets.back(), "priors の長さが legal_ids と違う");
+    need(values.ndim() == 1 && values.size() == B, "values の長さが葉の数と違う");
+    for (py::ssize_t i = 0; i < priors.size(); ++i)
+      need(std::isfinite(priors.data()[i]) && priors.data()[i] >= 0, "priors は0以上の有限の値");
+    for (py::ssize_t i = 0; i < B; ++i)
+      need(values.data()[i] >= -1 && values.data()[i] <= 1, "values は [-1, 1]");
+    std::vector<int32_t> fin;
+    {
+      py::gil_scoped_release release;
+      fin = s.apply(priors.data(), offsets.data(), values.data());
+    }
+    awaiting_apply = false;
+    return Arr<int32_t>(static_cast<py::ssize_t>(fin.size()), fin.data());
+  }
+
+  const SearchSlot& root(int slot) const {
+    check_slot(slot);
+    return s.slot(slot);
+  }
+  // 根の辺（gen_moves の順）。根を評価する前は空。
+  std::pair<const Edge*, int> root_edges(int slot) const {
+    const SearchSlot& r = root(slot);
+    if (!r.root_evaluated()) return {nullptr, 0};
+    return {r.edges.data() + r.nodes[0].first_edge, r.nodes[0].n_edges};
+  }
+  template <class T, class F>
+  Arr<T> per_edge(int slot, F f) const {
+    auto [e, n] = root_edges(slot);
+    Arr<T> a(n);
+    for (int k = 0; k < n; ++k) a.mutable_data()[k] = f(e[k]);
+    return a;
+  }
+};
+
 }  // namespace
 
 PYBIND11_MODULE(_core, m) {
@@ -343,6 +442,57 @@ PYBIND11_MODULE(_core, m) {
         return greedy_move(g.s, rng, epsilon, meeple_cost);
       },
       py::arg("game"), py::arg("rng"), py::arg("epsilon") = 0.0, py::arg("meeple_cost") = 0.0);
+
+  py::class_<SearchConfig>(m, "SearchConfig")
+      .def(py::init([](int slots, int leaf_batch, int threads, double c_puct, double fpu_reduction, double pw_c,
+                       double pw_alpha, double dirichlet_total_alpha, double dirichlet_epsilon, bool random_sym,
+                       int token_multiple) {
+             return SearchConfig{slots, leaf_batch, threads, c_puct, fpu_reduction, pw_c, pw_alpha,
+                                 dirichlet_total_alpha, dirichlet_epsilon, random_sym, token_multiple};
+           }),
+           py::kw_only(), py::arg("slots") = 1, py::arg("leaf_batch") = 8, py::arg("threads") = 0,
+           py::arg("c_puct") = 1.5, py::arg("fpu_reduction") = 0.2, py::arg("pw_c") = 1.0, py::arg("pw_alpha") = 0.5,
+           py::arg("dirichlet_total_alpha") = 10.83, py::arg("dirichlet_epsilon") = 0.25, py::arg("random_sym") = true,
+           py::arg("token_multiple") = 32)
+      .def_readwrite("slots", &SearchConfig::slots)
+      .def_readwrite("leaf_batch", &SearchConfig::leaf_batch)
+      .def_readwrite("threads", &SearchConfig::threads)
+      .def_readwrite("c_puct", &SearchConfig::c_puct)
+      .def_readwrite("fpu_reduction", &SearchConfig::fpu_reduction)
+      .def_readwrite("pw_c", &SearchConfig::pw_c)
+      .def_readwrite("pw_alpha", &SearchConfig::pw_alpha)
+      .def_readwrite("dirichlet_total_alpha", &SearchConfig::dirichlet_total_alpha)
+      .def_readwrite("dirichlet_epsilon", &SearchConfig::dirichlet_epsilon)
+      .def_readwrite("random_sym", &SearchConfig::random_sym)
+      .def_readwrite("token_multiple", &SearchConfig::token_multiple);
+
+  py::class_<PySearchSession>(m, "SearchSession")
+      .def(py::init<const SearchConfig&>(), py::arg("config"))
+      .def("set_root", &PySearchSession::set_root, py::arg("slot"), py::arg("game"), py::arg("simulations"),
+           py::arg("noise"), py::arg("seed"))
+      .def("all_done", [](const PySearchSession& p) { return p.s.all_done(); })
+      .def("collect", &PySearchSession::collect)
+      .def("apply", &PySearchSession::apply, py::arg("priors"), py::arg("values"))
+      .def("root_moves", [](const PySearchSession& p, int slot) { return p.per_edge<uint32_t>(slot, [](const Edge& e) { return e.move; }); })
+      .def("root_visits", [](const PySearchSession& p, int slot) { return p.per_edge<int32_t>(slot, [](const Edge& e) { return e.n; }); })
+      .def("root_q", [](const PySearchSession& p, int slot) {
+        return p.per_edge<float>(slot, [](const Edge& e) { return e.n ? -e.w / e.n : 0.0f; });
+      })
+      .def("root_priors", [](const PySearchSession& p, int slot) {
+        const auto& v = p.root(slot).root_priors;
+        return Arr<float>(static_cast<py::ssize_t>(v.size()), v.data());
+      })
+      .def("root_value", [](const PySearchSession& p, int slot) {
+        const SearchSlot& r = p.root(slot);
+        return r.root_evaluated() ? r.nodes[0].w / r.nodes[0].n : 0.0f;
+      })
+      .def("root_raw_value", [](const PySearchSession& p, int slot) { return p.root(slot).raw_value; })
+      .def("simulations", [](const PySearchSession& p, int slot) { return p.root(slot).done; })
+      .def("check_tree", [](const PySearchSession& p, int slot) {
+        if (p.awaiting_apply) throw std::runtime_error("collect の後は apply を先に呼ぶ");
+        std::string err = p.root(slot).check();
+        if (!err.empty()) throw std::runtime_error("slot " + std::to_string(slot) + ": " + err);
+      });
 
   m.def("pack_move", [](int x, int y, int rot, int slot) { return pack_move(x, y, rot, slot); });
   m.def("unpack_move", [](uint32_t mv) {

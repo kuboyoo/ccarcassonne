@@ -7,8 +7,6 @@
 
 namespace ccarcassonne {
 
-inline double uniform01(Rng& rng) { return static_cast<double>(rng.next() >> 11) * 0x1.0p-53; }
-
 // 確率 epsilon で全合法手から一様に選ぶ。そうでなければ、置いた後の「今終局したときの得点差（手番側−相手）
 // − meeple_cost × (置く前の自分の手持ち − 置いた後の自分の手持ち)」（負にもなる）が最大の手（同点は一様に乱択）。AWAIT_MOVE の局面であること。
 inline uint32_t greedy_move(const State& s, Rng& rng, double epsilon, double meeple_cost) {

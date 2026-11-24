@@ -1,0 +1,467 @@
+// 網つきのモンテカルロ木探索（docs/SEARCH.md）。ヘッダだけ。
+// 多数の slot（局）を同時に進め、葉をまとめて外の評価器へ渡す（collect → encode → apply）。
+// numpy と GIL は src/bindings.cpp。ここは平らなバッファだけを扱う。
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "engine.h"
+#include "observation.h"
+
+namespace ccarcassonne {
+
+struct SearchConfig {
+  int slots = 1;
+  int leaf_batch = 8;
+  int threads = 0;  // 0 は全コア
+  double c_puct = 1.5;
+  double fpu_reduction = 0.2;
+  double pw_c = 1.0;
+  double pw_alpha = 0.5;
+  double dirichlet_total_alpha = 10.83;  // α = これ ÷ 合法手の数
+  double dirichlet_epsilon = 0.25;
+  bool random_sym = true;
+  int token_multiple = 32;
+
+  // 不正なら理由を返す。
+  const char* invalid() const {
+    if (slots < 1) return "slots は1以上";
+    if (leaf_batch < 1 || leaf_batch > 4096) return "leaf_batch は1〜4096";
+    if (threads < 0) return "threads は0以上";
+    if (token_multiple < 1 || token_multiple > 4096) return "token_multiple は1〜4096";
+    if (!(c_puct >= 0) || !std::isfinite(fpu_reduction) || !(pw_c > 0) || !(pw_alpha >= 0 && pw_alpha <= 1))
+      return "c_puct・fpu_reduction・pw_c・pw_alpha が範囲外";
+    if (!(dirichlet_total_alpha > 0) || !(dirichlet_epsilon >= 0 && dirichlet_epsilon <= 1))
+      return "dirichlet_total_alpha は正、dirichlet_epsilon は 0〜1";
+    return nullptr;
+  }
+};
+
+// 辺（手。置いた直後の局面＝確率節点を兼ねる）。W は置いた直後の手番（置いた側の相手）から見た値の合計。
+struct Edge {
+  uint32_t move;
+  float prior;
+  float w;
+  int32_t n;
+  int32_t child;  // 最初の子の決定節点（-1 はなし）
+  uint16_t vl;    // virtual loss
+  uint8_t n_children;
+  uint8_t flags;  // EDGE_PENDING・EDGE_TERMINAL
+};
+
+// 決定節点（タイルを持っている）。W はこの節点の手番から見た値の合計。
+struct Node {
+  int32_t first_edge;
+  int32_t n;
+  float w;
+  int32_t sibling;  // 同じ辺の次の子（-1 はなし）
+  uint16_t n_edges;
+  uint16_t vl;
+  uint8_t type;     // 引いた種類
+  uint8_t pending;  // 評価待ち
+};
+
+static_assert(sizeof(Edge) == 24 && sizeof(Node) == 24, "辺と節点は24バイト");
+
+constexpr uint8_t EDGE_PENDING = 1, EDGE_TERMINAL = 2;
+
+namespace search_detail {
+
+// 経路の1歩: 節点は idx*2、辺は idx*2+1。
+inline int32_t node_step(int i) { return i * 2; }
+inline int32_t edge_step(int i) { return i * 2 + 1; }
+
+inline double normal(Rng& rng) {
+  const double u1 = 1.0 - uniform01(rng), u2 = uniform01(rng);
+  return std::sqrt(-2.0 * std::log(u1)) * std::cos(6.283185307179586 * u2);
+}
+
+// ガンマ分布（形 a、尺度 1）。Marsaglia–Tsang。a < 1 は a+1 から作る。
+inline double gamma(Rng& rng, double a) {
+  if (a < 1.0) return gamma(rng, a + 1.0) * std::pow(1.0 - uniform01(rng), 1.0 / a);
+  const double d = a - 1.0 / 3.0, c = 1.0 / std::sqrt(9.0 * d);
+  for (;;) {
+    double x, v;
+    do {
+      x = normal(rng);
+      v = 1.0 + c * x;
+    } while (v <= 0);
+    v = v * v * v;
+    const double u = 1.0 - uniform01(rng);
+    if (u < 1.0 - 0.0331 * x * x * x * x || std::log(u) < 0.5 * x * x + d * (1.0 - v + std::log(v))) return d * v;
+  }
+}
+
+// 終局の値（その局面の手番側から見た値）。
+inline float terminal_value(const State& s) {
+  const int me = s.player, a = s.score[me], b = s.score[me ^ 1];
+  return a > b ? 1.0f : a < b ? -1.0f : 0.0f;
+}
+
+}  // namespace search_detail
+
+// 評価を待つ葉。
+struct Leaf {
+  State state;
+  int32_t target;      // 葉の節点か辺（経路の1歩の形）
+  int32_t path_begin;  // slot の path の中の経路
+  int32_t path_len;
+  uint8_t sym;
+};
+
+// 1局ぶんの木と作業領域。set_root のたびに空にして使い回す（容量は残す）。
+struct SearchSlot {
+  State root;
+  std::vector<Node> nodes;
+  std::vector<Edge> edges;
+  std::vector<int32_t> path;  // 葉ごとの経路をつないだもの
+  std::vector<Leaf> leaves;
+  std::vector<float> root_priors;  // 雑音を足す前
+  std::vector<int32_t> legal;      // 符号化の作業領域
+  Rng rng, sym_rng;
+  int simulations = 0, started = 0, done = 0;
+  float raw_value = 0;
+  bool searching = false, noise = false;
+
+  void set_root(const State& s, int sims, bool with_noise, uint64_t seed) {
+    root = s;
+    nodes.clear();
+    edges.clear();
+    path.clear();
+    leaves.clear();
+    root_priors.clear();
+    rng = Rng(seed);
+    sym_rng = Rng(Rng(seed ^ 0xD1B54A32D192ED03ull).next());
+    simulations = sims;
+    started = done = 0;
+    raw_value = 0;
+    searching = true;
+    noise = with_noise;
+    add_node(root, 0);
+  }
+
+  bool root_evaluated() const { return !nodes.empty() && nodes[0].n > 0; }
+
+  // 決定節点を足し、合法手の辺を作る（事前確率は apply で入れる）。評価待ちにする。
+  int add_node(const State& s, int type) {
+    uint32_t moves[MAX_MOVES];
+    const int n = gen_moves(s, moves);
+    const int id = static_cast<int>(nodes.size());
+    nodes.push_back(Node{static_cast<int32_t>(edges.size()), 0, 0.0f, -1, static_cast<uint16_t>(n), 0,
+                         static_cast<uint8_t>(type), 1});
+    for (int i = 0; i < n; ++i) edges.push_back(Edge{moves[i], 0.0f, 0.0f, 0, -1, 0, 0, 0});
+    return id;
+  }
+
+  int select(int node, const SearchConfig& cfg) const {
+    const Node& d = nodes[node];
+    const double sq = std::sqrt(static_cast<double>(d.n + d.vl));
+    const double fpu = static_cast<double>(d.w) / d.n - cfg.fpu_reduction;
+    int best = d.first_edge;
+    double best_u = -1e300;
+    for (int i = d.first_edge, end = d.first_edge + d.n_edges; i < end; ++i) {
+      const Edge& e = edges[i];
+      const int ne = e.n + e.vl;
+      const double q = ne ? (-static_cast<double>(e.w) - e.vl) / ne : fpu;
+      const double u = q + cfg.c_puct * e.prior * sq / (1 + ne);
+      if (u > best_u) {
+        best_u = u;
+        best = i;
+      }
+    }
+    return best;
+  }
+
+  // 経路 path[begin, end) に値 v（末尾の手番から見た値）を戻す。辺から親の節点へ上がるときに符号を反転する。
+  void backup(size_t begin, size_t end, float v, bool remove_vl) {
+    float sign = 1.0f;
+    for (size_t k = end; k-- > begin;) {
+      const int32_t st = path[k];
+      if (st & 1) {
+        Edge& e = edges[st >> 1];
+        e.n += 1;
+        e.w += sign * v;
+        e.vl -= remove_vl;
+        sign = -sign;
+      } else {
+        Node& d = nodes[st >> 1];
+        d.n += 1;
+        d.w += sign * v;
+        d.vl -= remove_vl;
+      }
+    }
+  }
+
+  void add_leaf(const State& s, int32_t target, size_t begin, const SearchConfig& cfg) {
+    for (size_t k = begin; k < path.size(); ++k) {
+      const int32_t st = path[k];
+      if (st & 1)
+        ++edges[st >> 1].vl;
+      else
+        ++nodes[st >> 1].vl;
+    }
+    const uint8_t sym = cfg.random_sym ? static_cast<uint8_t>(sym_rng.below(NUM_SYMS)) : 0;
+    leaves.push_back(Leaf{s, target, static_cast<int32_t>(begin), static_cast<int32_t>(path.size() - begin), sym});
+  }
+
+  // 葉を集める（docs/SEARCH.md §2・§3）。
+  void collect(const SearchConfig& cfg) {
+    using namespace search_detail;
+    leaves.clear();
+    path.clear();
+    if (!searching) return;
+    if (!root_evaluated()) {
+      path.push_back(node_step(0));
+      add_leaf(root, node_step(0), 0, cfg);
+      return;
+    }
+    while (static_cast<int>(leaves.size()) < cfg.leaf_batch && started < simulations) {
+      State s = root;
+      const size_t begin = path.size();
+      int node = 0;
+      path.push_back(node_step(0));
+      for (;;) {
+        const int e = select(node, cfg);
+        path.push_back(edge_step(e));
+        apply(s, edges[e].move);
+        if (s.phase == OVER) {
+          edges[e].flags |= EDGE_TERMINAL;
+          backup(begin, path.size(), terminal_value(s), false);
+          path.resize(begin);
+          ++started;
+          ++done;
+          break;
+        }
+        if (edges[e].flags & EDGE_PENDING) {  // 評価待ちに当たった
+          path.resize(begin);
+          return;
+        }
+        if (edges[e].n == 0) {
+          edges[e].flags |= EDGE_PENDING;
+          add_leaf(s, edge_step(e), begin, cfg);
+          ++started;
+          break;
+        }
+        // 引き（progressive widening）
+        uint8_t types[NUM_TYPES], weights[NUM_TYPES];
+        const int k = chance_outcomes(s, types, weights);
+        uint32_t total = 0;
+        for (int i = 0; i < k; ++i) total += weights[i];
+        uint32_t r = rng.below(total);
+        int t = 0;
+        while (r >= weights[t]) r -= weights[t++];
+        const int type = types[t];
+        int c = edges[e].child;
+        while (c >= 0 && nodes[c].type != type) c = nodes[c].sibling;
+        if (c < 0) {
+          const int limit = static_cast<int>(std::ceil(cfg.pw_c * std::pow(static_cast<double>(edges[e].n), cfg.pw_alpha)));
+          if (edges[e].n_children < limit) {
+            draw(s, type);
+            c = add_node(s, type);
+            nodes[c].sibling = edges[e].child;
+            edges[e].child = c;
+            ++edges[e].n_children;
+            path.push_back(node_step(c));
+            add_leaf(s, node_step(c), begin, cfg);
+            ++started;
+            break;
+          }
+          // 上限: 既存の子から確率に比例して選び直す
+          uint32_t sum = 0;
+          for (int x = edges[e].child; x >= 0; x = nodes[x].sibling) sum += s.remaining[nodes[x].type];
+          r = rng.below(sum);
+          for (c = edges[e].child; r >= s.remaining[nodes[c].type]; c = nodes[c].sibling) r -= s.remaining[nodes[c].type];
+        }
+        if (nodes[c].pending) {
+          path.resize(begin);
+          return;
+        }
+        draw(s, nodes[c].type);
+        node = c;
+        path.push_back(node_step(c));
+      }
+    }
+  }
+
+  // 葉 i に評価を入れて逆戻しする。priors はその葉の合法手の分（決定節点の葉だけ）。
+  void apply_leaf(int i, const float* priors, float value, const SearchConfig& cfg) {
+    const Leaf& leaf = leaves[i];
+    if (leaf.target & 1) {
+      edges[leaf.target >> 1].flags &= static_cast<uint8_t>(~EDGE_PENDING);
+    } else {
+      const int id = leaf.target >> 1;
+      Node& d = nodes[id];
+      d.pending = 0;
+      Edge* e = edges.data() + d.first_edge;
+      for (int k = 0; k < d.n_edges; ++k) e[k].prior = priors[k];
+      if (id == 0) {
+        raw_value = value;
+        root_priors.assign(priors, priors + d.n_edges);
+        if (noise) {
+          const double alpha = cfg.dirichlet_total_alpha / d.n_edges, eps = cfg.dirichlet_epsilon;
+          std::vector<double> eta(d.n_edges);
+          double sum = 0;
+          for (auto& x : eta) sum += x = search_detail::gamma(rng, alpha);
+          for (int k = 0; k < d.n_edges; ++k)
+            e[k].prior = static_cast<float>((1 - eps) * priors[k] + eps * (sum > 0 ? eta[k] / sum : 1.0 / d.n_edges));
+        }
+      } else {
+        ++done;
+      }
+    }
+    if (leaf.target & 1) ++done;
+    backup(leaf.path_begin, leaf.path_begin + leaf.path_len, value, true);
+  }
+
+  // 検証用: 不変条件（docs/SEARCH.md §4）。崩れていれば理由を返す。
+  std::string check() const {
+    if (!searching && nodes.empty()) return {};
+    if (!leaves.empty()) return "評価待ちの葉がある";
+    for (size_t i = 0; i < nodes.size(); ++i) {
+      const Node& d = nodes[i];
+      if (d.vl || d.pending) return "節点に virtual loss か評価待ちが残っている";
+      if (!(std::fabs(d.w) <= d.n + 1e-3f)) return "節点の価値が [-1, 1] の外";
+      int64_t sum = 0;
+      for (int k = 0; k < d.n_edges; ++k) sum += edges[d.first_edge + k].n;
+      if (d.n > 0 && d.n != sum + 1) return "節点の訪問数 != 辺の訪問数の合計 + 1";
+      if (d.n == 0 && (i != 0 || sum)) return "評価されていない節点";
+    }
+    for (const Edge& e : edges) {
+      if (e.vl || (e.flags & EDGE_PENDING)) return "辺に virtual loss か評価待ちが残っている";
+      if (!(std::fabs(e.w) <= e.n + 1e-3f)) return "辺の価値が [-1, 1] の外";
+      int64_t sum = 0;
+      int count = 0;
+      for (int c = e.child; c >= 0; c = nodes[c].sibling, ++count) sum += nodes[c].n;
+      if (count != e.n_children) return "子の数が合わない";
+      if (e.flags & EDGE_TERMINAL) {
+        if (count) return "終局の辺に子がある";
+      } else if (e.n > 0 && e.n != sum + 1) {
+        return "辺の訪問数 != 子の訪問数の合計 + 1";
+      }
+    }
+    if (root_evaluated()) {
+      int64_t sum = 0;
+      for (int k = 0; k < nodes[0].n_edges; ++k) sum += edges[nodes[0].first_edge + k].n;
+      if (sum != done) return "根の訪問数の合計 != 探索数";
+    }
+    return {};
+  }
+};
+
+// 多数の slot。collect（葉を集める）→ encode（符号化）→ apply（逆戻し）の順に呼ぶ。
+// 各段は slot をスレッドに分ける（slot は自分の領域だけを触る）。
+class SearchSession {
+ public:
+  explicit SearchSession(const SearchConfig& cfg) : cfg_(cfg), slots_(cfg.slots), leaf_begin_(cfg.slots + 1, 0) {}
+
+  int num_slots() const { return static_cast<int>(slots_.size()); }
+  const SearchSlot& slot(int i) const { return slots_[i]; }
+
+  void set_root(int slot, const State& s, int simulations, bool noise, uint64_t seed) {
+    slots_[slot].set_root(s, simulations, noise, seed);
+  }
+
+  bool all_done() const {
+    for (const auto& s : slots_)
+      if (s.searching) return false;
+    return true;
+  }
+
+  // 葉を集め、葉の総数を返す。葉 i は slot の昇順、slot の中は集めた順。
+  int collect() {
+    parallel([&](int i) { slots_[i].collect(cfg_); });
+    leaf_begin_[0] = 0;
+    for (int i = 0; i < num_slots(); ++i) leaf_begin_[i + 1] = leaf_begin_[i] + static_cast<int>(slots_[i].leaves.size());
+    return leaf_begin_.back();
+  }
+
+  // 葉の局面の最大トークン数を token_multiple の倍数へ切り上げたもの（葉がなければ token_multiple）。
+  int tokens_needed() const {
+    int n = 1;
+    for (const auto& s : slots_)
+      for (const auto& l : s.leaves) n = std::max(n, l.state.n_frontier + l.state.n_tiles);
+    const int m = cfg_.token_multiple;
+    return (n + m - 1) / m * m;
+  }
+
+  // 合法手の範囲（B+1）。決定節点の葉だけが合法手を持つ。
+  void legal_offsets(int64_t* out) const {
+    int64_t k = 0;
+    out[0] = 0;
+    for (const auto& s : slots_)
+      for (const auto& l : s.leaves) {
+        k += (l.target & 1) ? 0 : s.nodes[l.target >> 1].n_edges;
+        *++out = k;
+      }
+  }
+
+  // 葉を符号化する。row(i) は葉 i の出力先（詰め物で初期化済み）を返す（スレッドから呼ぶ）。
+  template <class RowFn>
+  void encode(int T, RowFn row, const int64_t* offsets, int32_t* legal_ids, uint8_t* phase, uint8_t* sym,
+              int32_t* slot_of) {
+    parallel([&](int si) {
+      SearchSlot& s = slots_[si];
+      for (size_t j = 0; j < s.leaves.size(); ++j) {
+        const int i = leaf_begin_[si] + static_cast<int>(j);
+        const Leaf& l = s.leaves[j];
+        s.legal.clear();
+        encode_state(l.state, l.sym, T, row(i), s.legal);  // T は tokens_needed 以上、葉は終局でない
+        std::copy(s.legal.begin(), s.legal.end(), legal_ids + offsets[i]);
+        phase[i] = l.state.phase;
+        sym[i] = l.sym;
+        slot_of[i] = si;
+      }
+    });
+  }
+
+  // 評価を入れて逆戻しし、探索を終えた slot を返す。priors は legal_offsets の並び、values は葉ごと。
+  std::vector<int32_t> apply(const float* priors, const int64_t* offsets, const float* values) {
+    std::vector<uint8_t> finished(slots_.size(), 0);
+    parallel([&](int si) {
+      SearchSlot& s = slots_[si];
+      for (size_t j = 0; j < s.leaves.size(); ++j) {
+        const int i = leaf_begin_[si] + static_cast<int>(j);
+        s.apply_leaf(static_cast<int>(j), priors + offsets[i], values[i], cfg_);
+      }
+      s.leaves.clear();
+      s.path.clear();
+      if (s.searching && s.root_evaluated() && s.done == s.simulations) {
+        s.searching = false;
+        finished[si] = 1;
+      }
+    });
+    std::fill(leaf_begin_.begin(), leaf_begin_.end(), 0);
+    std::vector<int32_t> out;
+    for (int i = 0; i < num_slots(); ++i)
+      if (finished[i]) out.push_back(i);
+    return out;
+  }
+
+ private:
+  template <class F>
+  void parallel(F fn) {
+    const int n = num_slots();
+    const int hw = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
+    const int workers = std::min(n, cfg_.threads > 0 ? cfg_.threads : hw);
+    if (workers <= 1) {
+      for (int i = 0; i < n; ++i) fn(i);
+      return;
+    }
+    std::vector<std::thread> pool;
+    for (int w = 0; w < workers; ++w)
+      pool.emplace_back([&, w] {
+        for (int i = n * w / workers, end = n * (w + 1) / workers; i < end; ++i) fn(i);
+      });
+    for (auto& t : pool) t.join();
+  }
+
+  SearchConfig cfg_;
+  std::vector<SearchSlot> slots_;
+  std::vector<int> leaf_begin_;
+};
+
+}  // namespace ccarcassonne

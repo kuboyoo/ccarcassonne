@@ -1,5 +1,7 @@
 // 乱択の対局で不変条件を確かめる（docs/DESIGN.md §6-6）。ASan/UBSan でも回す。
 // 得点の記録つきの apply が通常の apply と同じ局面を作ること、符号化・棋譜の再生・貪欲法も回す。
+// 木探索（docs/SEARCH.md §4）: 多スレッドの collect/apply を不変条件つきで反復し、1スレッドの結果とビット一致を確かめる。
+// TSan（CCARCASSONNE_TSAN=ON）でも回す。
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -8,6 +10,8 @@
 #include "ccarcassonne/engine.h"
 #include "ccarcassonne/greedy.h"
 #include "ccarcassonne/observation.h"
+#include "ccarcassonne/search.h"
+#include "fixed_evaluator.h"
 
 using namespace ccarcassonne;
 
@@ -182,6 +186,70 @@ static void check_replay(uint64_t seed, Rng& rng) {
   CHECK(replay_game(b, 0, ply, phase, pos, fin, log) != nullptr);  // 最終得点の食い違い
 }
 
+// 乱択で進めた AWAIT_MOVE の局面（序盤から最後の1手まで）。
+static State random_root(Rng& rng) {
+  State s;
+  init(s);
+  const int plies = static_cast<int>(rng.below(72));
+  for (int k = 0;; ++k) {
+    draw_random(s, rng);
+    if (k == plies || s.n_remaining == 0) return s;
+    apply(s, random_move(s, rng));
+    if (s.phase == OVER) {
+      init(s);
+      k = -1;
+    }
+  }
+}
+
+static void same_root(const SearchSlot& a, const SearchSlot& b) {
+  CHECK(a.done == b.done && a.raw_value == b.raw_value && a.root_priors == b.root_priors);
+  CHECK(a.nodes.size() == b.nodes.size() && a.edges.size() == b.edges.size());
+  CHECK(std::memcmp(a.nodes.data(), b.nodes.data(), a.nodes.size() * sizeof(Node)) == 0);
+  CHECK(std::memcmp(a.edges.data(), b.edges.data(), a.edges.size() * sizeof(Edge)) == 0);
+}
+
+// rounds 回の collect/apply。終えた slot は乱択で新しい根にするか空けておく。
+static void check_search(int rounds, Rng& rng) {
+  SearchConfig cfg;
+  cfg.slots = 7;
+  cfg.threads = 3;
+  cfg.leaf_batch = 1 + static_cast<int>(rng.below(24));
+  cfg.random_sym = rng.below(2);
+  SearchConfig one = cfg;
+  one.threads = 1;
+  SearchSession a(cfg), b(one);
+  LeafBatch ba, bb;
+  auto start = [&](int slot) {
+    const State root = random_root(rng);
+    const int sims = 1 + static_cast<int>(rng.below(120));
+    const bool noise = rng.below(2);
+    const uint64_t seed = rng.next();
+    a.set_root(slot, root, sims, noise, seed);
+    b.set_root(slot, root, sims, noise, seed);
+  };
+  for (int i = 0; i < cfg.slots; ++i)
+    if (rng.below(4)) start(i);
+  for (int r = 0; r < rounds; ++r) {
+    const std::vector<int32_t> fa = ba.step(a), fb = bb.step(b);
+    CHECK(fa == fb);
+    CHECK(ba.legal_ids == bb.legal_ids && ba.tokens == bb.tokens && ba.slot_of == bb.slot_of);
+    for (int i = 0; i < cfg.slots; ++i) {
+      const std::string err = a.slot(i).check();
+      if (!err.empty()) std::fprintf(stderr, "search: %s\n", err.c_str());
+      CHECK(err.empty());
+    }
+    for (int32_t i : fa) {
+      const SearchSlot& sa = a.slot(i);
+      CHECK(!sa.searching && sa.done == sa.simulations);
+      same_root(sa, b.slot(i));
+      if (rng.below(3)) start(i);
+    }
+    if (a.all_done())
+      for (int i = 0; i < cfg.slots; ++i) start(i);
+  }
+}
+
 int main(int argc, char** argv) {
   int games = argc > 1 ? std::atoi(argv[1]) : 10000;
   for (auto& v : grid) v = -1;
@@ -213,6 +281,7 @@ int main(int argc, char** argv) {
       if (g_game % 10 == 0 && s.phase != OVER) check_encode(s, static_cast<int>(moves % NUM_SYMS), nullptr);
     }
     if (g_game % 50 == 0) check_replay(rng.next(), rng);
+    if (g_game % 100 == 0) check_search(40, rng);
     CHECK(s.n_tiles + discarded == TOTAL_TILES);
   }
   std::printf("selfcheck ok: %d games, %ld moves\n", games, moves);
