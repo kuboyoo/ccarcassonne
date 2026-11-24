@@ -11,7 +11,7 @@ import ccarcassonne as cc
 KEYS = ("draws", "discards", "discard_offsets", "moves", "game_offsets", "final_scores")
 
 
-@pytest.mark.parametrize("cost", [0.0, 0.5, 3.0])
+@pytest.mark.parametrize("cost", [0.0, 0.5, 2.5])
 def test_greedy_move_maximizes_value(cost):
     rng = cc.Rng(7)
     g = cc.Game()
@@ -24,7 +24,7 @@ def test_greedy_move_maximizes_value(cost):
             c = g.copy()
             c.apply(m)
             p = c.projected_scores()
-            spent = max(0, g.supply[me] - c.supply[me])
+            spent = g.supply[me] - c.supply[me]  # 負にもなる（以前のミープルが戻る手）
             margins[m] = p[me] - p[1 - me] - cost * spent
         m = cc.greedy_move(g, rng, 0.0, cost)
         assert margins[m] == max(margins.values())
