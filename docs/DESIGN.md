@@ -60,6 +60,9 @@ carcassonne-research の `tiles.py` と同じ規則にする（差分テスト�
 - (type, rot, piece) ごと: `KIND`、`SIDE_MASK`（4bit）、`HALF_MASK`（8bit）、`PENNANT`、`CITY_ADJ`（草原が接する都市断片のビット）、`SLOT`
 - `FIT[256][24]`: 空きマスの要求（辺ごと2bit、0は要求なし）と種類から、置ける回転のビット（4bit）。合法配置は表引き1回。
 - `FIT_TYPES[256]`: 要求ごとに、置ける回転が1つ以上ある種類のビット（24bit）。`placeable_mask` は frontier の OR だけ。
+- 盤の対称（`docs/OBSERVATION.md`「対称」。sym 0〜7）: `SYM_TYPE[24][8]`（反転で種類が入れ替わる）、
+  `SYM_ROT[24][4][8]`（変換後の種類の正規の回転）、`SYM_SLOT[24][4][8][14]`（slot の対応。無効は -1）。
+  断片の辺・半辺を移した形を全種類・全回転から探して作る。反転で移る種類どうしの枚数が等しいことを確かめる。
 
 `gen_tiles.py` は表を Python のデータとしても返す（テストが基準と照合し、ヘッダが最新かも確かめる）。
 
@@ -115,7 +118,7 @@ struct State {            // 目標: sizeof ≤ 4096、trivially copyable、標�
 init → AWAIT_DRAW ⇄ AWAIT_MOVE → … → OVER
 ```
 
-- `init(State&)`: 開始タイルを置き、AWAIT_DRAW。
+- `init(State&, sym = 0)`: 開始タイルを置き、AWAIT_DRAW。`sym` は開始タイルを盤の対称で変換して置く（対称の検証用）。
 - AWAIT_DRAW では、置けるタイルが必ず1種類以上残っている（`apply` が保証する。残っていなければ全部捨てて終局）。
 - `draw(State&, type)`: 種類を指定して引く（`remaining[type] > 0` かつ置けること）。探索の確率節点の子、棋譜の再生、
   運の補正（実際の引きを別の種類へ入れ替えた局面を作る）に使う。
@@ -127,6 +130,8 @@ init → AWAIT_DRAW ⇄ AWAIT_MOVE → … → OVER
   置けないタイルは稀（ほぼ終盤だけ）なので探索ではこの近似を使い、実戦・自己対戦・棋譜は `draw_random` と
   `discard` で厳密に進める。
 - `apply(State&, move)`: 検証なし（探索用）。配置 → ミープル → 得点 → 手番交代 → 山札が尽きたか置けるタイルがなければ終局処理。
+  `apply(State&, move, ScoreLog&)` は得点のたびに、得点した地物の全ノードへ 得点者（ビット）と点を書く（棋譜の再生で
+  補助の教師を作るときだけ使う。テンプレートで分けるので通常の経路は変わらない）。
 - `is_legal(const State&, move)`: 外部入力用。Python binding の `apply` は検証つき、`apply_trusted` は検証なし。
 
 ### 合法手生成
@@ -177,6 +182,15 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
 - 補助: `Rng(seed)`（`below(n)` は [0, n) の一様整数）、`pack_move(x, y, rot, slot)`、
   `unpack_move(move) -> (x, y, rot, slot)`、定数 `NUM_TYPES`・`START_TYPE`
 
+### Python binding（M2 で足したもの）
+
+仕様は `docs/OBSERVATION.md`「API」。
+
+- `Game(sym=0)`、`transform_move(move, type, sym)`、`transform_type(type, sym)`
+- `encode(states, syms, T, threads=0)`、`encode_positions(games, game_index, ply, phase, syms, T, threads=0)`
+- `greedy_move(game, rng, epsilon) -> move`、`play_greedy_games(n, seed, epsilon=0.0, threads=0) -> 棋譜の束（dict）`
+- `OBSERVATION_VERSION`、`OBSERVATION_FINGERPRINT`、`token_feature_names()`、`global_feature_names()`
+
 ## 6. 検証
 
 1. **タイル表**: 生成した表が、carcassonne-research の `tiles.py` から書き出した基準（`tests/data/variants_reference.json`）と一致。
@@ -201,18 +215,25 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
    `chance_outcomes` と `draw_random` の分布の一致、ミープルの保存（手持ち＋盤上＝7）、置いた枚数＋残り＋捨て＝72。
 6. **サニタイザ**: C++ の自己検査（`tests/native/selfcheck.cpp`、乱択10,000局でミープル保存・72枚の保存・
    comp/next/size の整合・frontier の整合を確かめる）を、`CCARCASSONNE_SANITIZE=ON` の ASan/UBSan ビルドでも回す。
-7. **性能**: `pytest -m performance` と `bench/` に分ける。倍率は同じ実行内の比で出す。
+7. **観測（M2）**: 対称（`docs/OBSERVATION.md`「検証」）、テスト側の独立実装（盤全体の Union-Find から地物を
+   求め直し、補助の教師は「地物に置かれたミープルは得点まで残る」ことから終局の盤と手の列だけで求める）との全要素一致、
+   手書きの場面、`encode_positions` と1手ずつの再生・`encode` との一致、スレッド数に依らないこと。
+8. **性能**: `pytest -m performance` と `bench/` に分ける。倍率は同じ実行内の比で出す。
 
 ## 7. 観測と方策の添字（M2）
 
 仕様の正本は `docs/OBSERVATION.md`（トークンの列。窓に切り出した平面は使わない）。エンジンは次を持つ。
 
-- 局面の束の符号化（局面ごとに盤の対称 `sym` を指定、C++ が numpy へ直接書く、GIL 解放）。
-- 棋譜の束からの一括の再生と符号化（学習の replay 用）。再生した最終得点を棋譜の値と照合する。
+- 局面の束の符号化（局面ごとに盤の対称 `sym` を指定、C++ が numpy へ直接書く、GIL 解放）。`include/ccarcassonne/observation.h`。
+- 棋譜の束からの一括の再生と符号化（学習の replay 用）。再生した最終得点を棋譜の値と照合する。局面ごとに、その局を
+  初めから終局まで `ScoreLog` つきで再生し、途中で指定の局面を写し取る（局ごとにまとめない。1局面あたり約72手の再生）。
 - 手と方策の添字の対応、盤の対称による手の変換（タイル集合は反転で閉じている）。
 - 符号化の版と fingerprint（チェックポイントと棋譜に持たせる）。
-- 立ち上げ用の貪欲法: `greedy_move(state, rng, epsilon)`（全合法手を置き、今終局したときの得点差が最大の手。同点は乱択、
-  確率 epsilon で一様な乱択）と、貪欲法同士の対局を一括で打って棋譜の束を返す `play_greedy_games(n, seed, epsilon, threads)`。
+- 立ち上げ用の貪欲法（`include/ccarcassonne/greedy.h`）: `greedy_move(state, rng, epsilon)`（確率 epsilon で全合法手から
+  一様に選ぶ。そうでなければ全合法手を置き、今終局したときの得点差（手番側−相手）が最大の手。同点は一様に乱択）と、
+  貪欲法同士の対局を一括で打って棋譜の束を返す `play_greedy_games(n, seed, epsilon, threads)`。引きは `draw_random`
+  （捨てつき）で、捨ても記録する。局 i の乱数は `Rng(seed)` の i 番目の出力を種にする（スレッド数に依らず同じ棋譜）。
+  epsilon の判定は `rng.next()` の上位53bit を [0,1) の実数にして比べる（epsilon = 0 なら乱数を使わない）。
   学習側の定点の相手（Greedy）と立ち上げデータに使う。
 
 ## 8. 木探索（M3）
@@ -232,7 +253,7 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
 data/tiles.json                 タイル定義
 tools/gen_tiles.py              tiles_generated.h を作る
 tools/gen_reference_traces.py   基準の棋譜を作る（carcassonne-research が要る）
-include/ccarcassonne/           ヘッダだけのコア（tiles_generated.h、engine.h、…）
+include/ccarcassonne/           ヘッダだけのコア（tiles_generated.h、engine.h、observation.h、greedy.h）
 src/bindings.cpp                pybind11
 python/ccarcassonne/            Python パッケージ
 tests/                          pytest（tests/native/ は C++ の自己検査、tests/data/ は基準の棋譜とタイル表）
