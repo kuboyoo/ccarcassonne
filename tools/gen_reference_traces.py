@@ -1,0 +1,138 @@
+"""carcassonne-research の Python エンジンで基準の棋譜とタイル表を作る（docs/DESIGN.md §6-3）。
+
+    python tools/gen_reference_traces.py [--research ../carcassonne-research]
+
+書き出すもの（tests/data/）:
+- variants_reference.json: 参照の全 Variant の中身
+- traces_full.jsonl.gz: 合法手の全一覧つき30局
+- traces_hash.jsonl.gz: 合法手はハッシュだけの1,000局
+ミープルを置く確率は 0.3 と 0.9 を半数ずつ。
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import hashlib
+import json
+import random
+import sys
+from array import array
+from multiprocessing import Pool
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+OUT = ROOT / "tests" / "data"
+KINDS = {"C": 1, "R": 2, "F": 3, "M": 4}
+
+
+def pack_move(x: int, y: int, rot: int, slot: int) -> int:
+    cell = ((y + 128) << 8) | (x + 128)
+    return (cell << 6) | (rot << 4) | slot
+
+
+def slot_of(piece) -> int:
+    if piece.kind in ("C", "R"):
+        return 1 + min(piece.sides)
+    if piece.kind == "F":
+        return 5 + min(piece.halves)
+    return 13
+
+
+def legal_hash(moves: list[int]) -> str:
+    return hashlib.blake2b(array("I", sorted(moves)).tobytes(), digest_size=8).hexdigest()
+
+
+def variants_reference(ts) -> dict:
+    return {
+        "start": ts.start,
+        "types": [
+            {
+                "id": t.id,
+                "count": t.count,
+                "variants": [
+                    {
+                        "pieces": [
+                            {
+                                "kind": KINDS[p.kind],
+                                "sides": list(p.sides),
+                                "halves": list(p.halves),
+                                "pennant": p.pennant,
+                                "city_adj": list(p.city_adj),
+                            }
+                            for p in v.pieces
+                        ],
+                        "edges": [KINDS[e] for e in v.edges],
+                        "side_piece": [-1 if i is None else i for i in v.side_piece],
+                        "half_piece": [-1 if i is None else i for i in v.half_piece],
+                    }
+                    for v in t.variants
+                ],
+            }
+            for t in ts.types
+        ],
+    }
+
+
+def play(args: tuple[int, float, bool]) -> dict:
+    from carcassonne.state import State
+
+    seed, meeple_prob, full = args
+    s = State.new_game(seed)
+    rng = random.Random(seed * 7919 + 1)
+
+    def packed(m) -> int:
+        v = s.ts.types[s.current].variants[m.variant]
+        return pack_move(m.x, m.y, m.variant, 0 if m.piece is None else slot_of(v.pieces[m.piece]))
+
+    game = {"seed": seed, "meeple_prob": meeple_prob, "disc": list(s.discarded), "draw": s.current, "steps": []}
+    while not s.over:
+        legal = [packed(m) for m in s.legal_moves()]
+        m = s.random_move(rng, meeple_prob)
+        move = packed(m)
+        nd = len(s.discarded)
+        s.apply(m)
+        step = {"move": move}
+        if full:
+            step["legal"] = sorted(legal)
+        else:
+            step["n_legal"] = len(legal)
+            step["legal_hash"] = legal_hash(legal)
+        step.update(
+            scores=list(s.scores),
+            supply=list(s.supply),
+            proj=s.projected_scores(),
+            player=s.player,
+            disc=s.discarded[nd:],
+            draw=None if s.over else s.current,
+        )
+        game["steps"].append(step)
+    return game
+
+
+def write_jsonl_gz(path: Path, games: list[dict]) -> None:
+    with open(path, "wb") as raw, gzip.GzipFile(fileobj=raw, mode="wb", mtime=0) as f:
+        for g in games:
+            f.write((json.dumps(g, separators=(",", ":")) + "\n").encode())
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--research", default=str(ROOT.parent / "carcassonne-research"))
+    a = ap.parse_args()
+    sys.path.insert(0, str(Path(a.research) / "src"))
+    from carcassonne.tiles import load_tileset
+
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / "variants_reference.json").write_text(json.dumps(variants_reference(load_tileset())) + "\n")
+    full = [(seed, 0.3 if seed < 15 else 0.9, True) for seed in range(30)]
+    hashed = [(seed, 0.3 if seed < 1500 else 0.9, False) for seed in range(1000, 2000)]
+    with Pool(initializer=sys.path.insert, initargs=(0, str(Path(a.research) / "src"))) as pool:
+        write_jsonl_gz(OUT / "traces_full.jsonl.gz", pool.map(play, full))
+        write_jsonl_gz(OUT / "traces_hash.jsonl.gz", pool.map(play, hashed, chunksize=8))
+    for p in sorted(OUT.iterdir()):
+        print(p.name, p.stat().st_size)
+
+
+if __name__ == "__main__":
+    main()

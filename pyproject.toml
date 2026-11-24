@@ -1,0 +1,19 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "pybind11>=2.12"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "ccarcassonne"
+version = "0.1.0"
+description = "カルカソンヌ（基本72枚・2人対戦）の高速ルールエンジン"
+requires-python = ">=3.10"
+dependencies = ["numpy"]
+
+[tool.scikit-build]
+wheel.packages = ["python/ccarcassonne"]
+cmake.build-type = "Release"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-m 'not performance'"
+markers = ["performance: 性能の計測（pytest -m performance で実行）"]

@@ -1,0 +1,462 @@
+// カルカソンヌ（基本72枚・2人対戦）のコア。ヘッダだけ、ヒープ確保なし（docs/DESIGN.md §4・§5）。
+#pragma once
+#include <cstdint>
+#include <cstring>
+#include <type_traits>
+
+#include "tiles_generated.h"
+
+namespace ccarcassonne {
+
+enum Phase : uint8_t { AWAIT_DRAW = 0, AWAIT_MOVE = 1, OVER = 2 };
+
+constexpr int MAX_TILES = TOTAL_TILES;            // 72
+constexpr int MAX_NODES = TOTAL_PIECES;           // 243
+constexpr int MAX_FRONTIER = 2 * MAX_TILES + 2;   // 146（n 枚に辺で隣接する空きマスは 2n+2 以下）
+constexpr int MAX_MONASTERIES = MONASTERY_TILES;  // 6
+constexpr int MEEPLES = 7;
+constexpr int MAX_MOVES = MAX_FRONTIER * 4 * (1 + MAX_PIECES);  // 5256
+constexpr uint8_t NO_TILE = 0xFF;
+constexpr uint16_t NO_NODE = 0xFFFF;
+
+struct State {
+  // 進行
+  uint8_t phase;
+  uint8_t player;
+  uint8_t cur_type;
+  uint8_t n_tiles, n_remaining, n_frontier, n_mon;
+  uint16_t n_nodes;
+  int16_t score[2];
+  uint8_t supply[2];
+  uint8_t remaining[NUM_TYPES];
+  // 置いたタイル（置いた順）
+  uint8_t tile_type[MAX_TILES], tile_rot[MAX_TILES];
+  uint16_t tile_cell[MAX_TILES], tile_base[MAX_TILES];
+  // 断片ノード
+  uint16_t comp[MAX_NODES];
+  uint16_t next[MAX_NODES];
+  uint8_t node_tile[MAX_NODES];
+  // 代表ノードでだけ有効
+  uint8_t size[MAX_NODES];
+  uint8_t open[MAX_NODES];
+  uint8_t meep[MAX_NODES][2];
+  // frontier
+  uint16_t f_cell[MAX_FRONTIER];
+  uint8_t f_req[MAX_FRONTIER];
+  uint8_t f_nb[MAX_FRONTIER][4];
+  // 修道院
+  uint8_t mon_tile[MAX_MONASTERIES], mon_cnt[MAX_MONASTERIES];
+  // 盤上のミープル
+  uint16_t meeple_node[2][MEEPLES];
+};
+
+static_assert(std::is_trivially_copyable<State>::value, "State must be trivially copyable");
+static_assert(std::is_standard_layout<State>::value, "State must be standard layout");
+static_assert(sizeof(State) <= 4096, "State must fit in 4 KiB");
+
+// splitmix64
+struct Rng {
+  uint64_t s;
+  explicit Rng(uint64_t seed = 0) : s(seed) {}
+  uint64_t next() {
+    uint64_t z = (s += 0x9E3779B97F4A7C15ull);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+  }
+  uint32_t below(uint32_t n) { return static_cast<uint32_t>((static_cast<unsigned __int128>(next()) * n) >> 64); }
+};
+
+// ---- 手とセル ----------------------------------------------------------------
+
+inline uint16_t make_cell(int x, int y) { return static_cast<uint16_t>(((y + 128) << 8) | (x + 128)); }
+inline int cell_x(uint16_t c) { return (c & 0xFF) - 128; }
+inline int cell_y(uint16_t c) { return (c >> 8) - 128; }
+inline uint32_t pack_move(int x, int y, int rot, int slot) {
+  return (static_cast<uint32_t>(make_cell(x, y)) << 6) | (rot << 4) | slot;
+}
+inline uint16_t move_cell(uint32_t m) { return static_cast<uint16_t>(m >> 6); }
+inline int move_rot(uint32_t m) { return (m >> 4) & 3; }
+inline int move_slot(uint32_t m) { return m & 15; }
+
+namespace detail {
+
+constexpr int DCELL[4] = {256, 1, -256, -1};  // N,E,S,W
+
+inline int popcount(uint64_t v) { return __builtin_popcountll(v); }
+
+inline bool adjacent8(uint16_t a, uint16_t b) {
+  int dx = (a & 0xFF) - (b & 0xFF), dy = (a >> 8) - (b >> 8);
+  return a != b && dx >= -1 && dx <= 1 && dy >= -1 && dy <= 1;
+}
+
+inline int find_frontier(const State& s, uint16_t cell) {
+  for (int i = 0; i < s.n_frontier; ++i)
+    if (s.f_cell[i] == cell) return i;
+  return -1;
+}
+
+inline bool occupied(const State& s, int node) {
+  const uint8_t* m = s.meep[s.comp[node]];
+  return (m[0] | m[1]) != 0;
+}
+
+// frontier のマス i の4辺の隣の地物が占有されているか（辺4bit・半辺8bit）。回転に依存しない。
+inline void occupancy(const State& s, int i, unsigned& occ_side, unsigned& occ_half) {
+  occ_side = occ_half = 0;
+  for (int side = 0; side < 4; ++side) {
+    int u = s.f_nb[i][side];
+    if (u == NO_TILE) continue;
+    int ut = s.tile_type[u], ur = s.tile_rot[u], ub = s.tile_base[u], os = (side + 2) & 3;
+    int sp = SIDE_PIECE[ut][ur][os];
+    if (sp >= 0 && occupied(s, ub + sp)) occ_side |= 1u << side;
+    for (int h = 0; h < 2; ++h) {
+      int hp = HALF_PIECE[ut][ur][os * 2 + 1 - h];
+      if (hp >= 0 && occupied(s, ub + hp)) occ_half |= 1u << (side * 2 + h);
+    }
+  }
+}
+
+inline int piece_of(const State& s, int node, int& type, int& rot) {
+  int t = s.node_tile[node];
+  type = s.tile_type[t];
+  rot = s.tile_rot[t];
+  return node - s.tile_base[t];
+}
+
+// 代表ノード a, b の地物を併合し、新しい代表を返す（小さい方を付け替える）。
+inline int merge(State& s, int a, int b) {
+  if (s.size[a] < s.size[b]) {
+    int t = a;
+    a = b;
+    b = t;
+  }
+  int x = b;
+  do {
+    s.comp[x] = static_cast<uint16_t>(a);
+    x = s.next[x];
+  } while (x != b);
+  uint16_t t = s.next[a];
+  s.next[a] = s.next[b];
+  s.next[b] = t;
+  s.size[a] += s.size[b];
+  s.open[a] += s.open[b];
+  s.meep[a][0] += s.meep[b][0];
+  s.meep[a][1] += s.meep[b][1];
+  return a;
+}
+
+inline void place_tile(State& s, uint16_t cell, int type, int rot) {
+  int fi = find_frontier(s, cell);
+  uint8_t nb[4];
+  std::memcpy(nb, s.f_nb[fi], 4);
+  int last = --s.n_frontier;
+  if (fi != last) {
+    s.f_cell[fi] = s.f_cell[last];
+    s.f_req[fi] = s.f_req[last];
+    std::memcpy(s.f_nb[fi], s.f_nb[last], 4);
+  }
+
+  int t = s.n_tiles++;
+  int base = s.n_nodes;
+  s.tile_type[t] = static_cast<uint8_t>(type);
+  s.tile_rot[t] = static_cast<uint8_t>(rot);
+  s.tile_cell[t] = cell;
+  s.tile_base[t] = static_cast<uint16_t>(base);
+  int np = NUM_PIECES[type][rot];
+  for (int p = 0; p < np; ++p) {
+    int n = base + p;
+    s.comp[n] = s.next[n] = static_cast<uint16_t>(n);
+    s.node_tile[n] = static_cast<uint8_t>(t);
+    s.size[n] = 1;
+    s.open[n] = static_cast<uint8_t>(popcount(SIDE_MASK[type][rot][p]));
+    s.meep[n][0] = s.meep[n][1] = 0;
+  }
+  s.n_nodes = static_cast<uint16_t>(base + np);
+
+  uint8_t edges = EDGES[type][rot];
+  for (int side = 0; side < 4; ++side) {
+    int os = (side + 2) & 3;
+    int u = nb[side];
+    if (u != NO_TILE) {
+      int ut = s.tile_type[u], ur = s.tile_rot[u], ub = s.tile_base[u];
+      int sp = SIDE_PIECE[type][rot][side];
+      if (sp >= 0) {
+        int ra = s.comp[base + sp], rb = s.comp[ub + SIDE_PIECE[ut][ur][os]];
+        if (ra != rb) ra = merge(s, ra, rb);
+        s.open[ra] -= 2;
+      }
+      for (int h = 0; h < 2; ++h) {
+        int hp = HALF_PIECE[type][rot][side * 2 + h];
+        if (hp < 0) continue;
+        int ra = s.comp[base + hp], rb = s.comp[ub + HALF_PIECE[ut][ur][os * 2 + 1 - h]];
+        if (ra != rb) merge(s, ra, rb);
+      }
+    } else {
+      uint16_t nc = static_cast<uint16_t>(cell + DCELL[side]);
+      int j = find_frontier(s, nc);
+      if (j < 0) {
+        j = s.n_frontier++;
+        s.f_cell[j] = nc;
+        s.f_req[j] = 0;
+        std::memset(s.f_nb[j], NO_TILE, 4);
+      }
+      s.f_req[j] |= static_cast<uint8_t>(((edges >> (2 * side)) & 3) << (2 * os));
+      s.f_nb[j][os] = static_cast<uint8_t>(t);
+    }
+  }
+
+  for (int i = 0; i < s.n_mon; ++i)
+    if (adjacent8(s.tile_cell[s.mon_tile[i]], cell)) ++s.mon_cnt[i];
+  if (MONASTERY_PIECE[type][rot] >= 0) {
+    uint8_t cnt = 0;
+    for (int j = 0; j < t; ++j) cnt += adjacent8(s.tile_cell[j], cell);
+    s.mon_tile[s.n_mon] = static_cast<uint8_t>(t);
+    s.mon_cnt[s.n_mon] = cnt;
+    ++s.n_mon;
+  }
+}
+
+// 都市・道のタイル数（相異なるタイル）と盾の数。
+inline void count_tiles(const State& s, int r, int& tiles, int& pennants) {
+  uint64_t seen[2] = {0, 0};
+  pennants = 0;
+  int x = r;
+  do {
+    int type, rot, p = piece_of(s, x, type, rot);
+    int t = s.node_tile[x];
+    seen[t >> 6] |= 1ull << (t & 63);
+    pennants += PENNANT[type][rot][p];
+    x = s.next[x];
+  } while (x != r);
+  tiles = popcount(seen[0]) + popcount(seen[1]);
+}
+
+// 草原が接する完成した都市の数（同じ都市は1回）。
+inline int completed_cities(const State& s, int r) {
+  uint64_t seen[4] = {0, 0, 0, 0};
+  int x = r;
+  do {
+    int type, rot, p = piece_of(s, x, type, rot);
+    int base = s.tile_base[s.node_tile[x]];
+    for (unsigned adj = CITY_ADJ[type][rot][p]; adj; adj &= adj - 1) {
+      int c = s.comp[base + __builtin_ctz(adj)];
+      if (s.open[c] == 0) seen[c >> 6] |= 1ull << (c & 63);
+    }
+    x = s.next[x];
+  } while (x != r);
+  return popcount(seen[0]) + popcount(seen[1]) + popcount(seen[2]) + popcount(seen[3]);
+}
+
+// 終局時（未完成として）の得点。
+inline int end_points(const State& s, int r) {
+  int type, rot, p = piece_of(s, r, type, rot);
+  switch (KIND[type][rot][p]) {
+    case CITY:
+    case ROAD: {
+      int tiles, pennants;
+      count_tiles(s, r, tiles, pennants);
+      return KIND[type][rot][p] == CITY ? tiles + pennants : tiles;
+    }
+    case FIELD:
+      return 3 * completed_cities(s, r);
+    default:
+      for (int i = 0; i < s.n_mon; ++i)
+        if (s.mon_tile[i] == s.node_tile[r]) return 1 + s.mon_cnt[i];
+      return 0;
+  }
+}
+
+// 最多の側（同数なら両者）に加点し、ミープルを返す。
+inline void award(State& s, int r, int points) {
+  int m0 = s.meep[r][0], m1 = s.meep[r][1];
+  if (m0 >= m1) s.score[0] += points;
+  if (m1 >= m0) s.score[1] += points;
+  s.supply[0] += m0;
+  s.supply[1] += m1;
+  s.meep[r][0] = s.meep[r][1] = 0;
+  for (auto& row : s.meeple_node)
+    for (auto& n : row)
+      if (n != NO_NODE && s.comp[n] == r) n = NO_NODE;
+}
+
+inline void finish(State& s) {
+  std::memset(s.remaining, 0, sizeof s.remaining);
+  s.n_remaining = 0;
+  for (auto& row : s.meeple_node)
+    for (uint16_t n : row)
+      if (n != NO_NODE && occupied(s, n)) award(s, s.comp[n], end_points(s, s.comp[n]));
+  s.phase = OVER;
+}
+
+inline uint32_t remaining_mask(const State& s) {
+  uint32_t m = 0;
+  for (int t = 0; t < NUM_TYPES; ++t)
+    if (s.remaining[t]) m |= 1u << t;
+  return m;
+}
+
+}  // namespace detail
+
+// ---- 進行 --------------------------------------------------------------------
+
+inline void init(State& s) {
+  std::memset(&s, 0, sizeof s);
+  s.phase = AWAIT_DRAW;
+  s.supply[0] = s.supply[1] = MEEPLES;
+  for (int t = 0; t < NUM_TYPES; ++t) s.remaining[t] = TYPE_COUNT[t];
+  s.remaining[START_TYPE] -= 1;
+  s.n_remaining = TOTAL_TILES - 1;
+  for (auto& row : s.meeple_node)
+    for (auto& n : row) n = NO_NODE;
+  uint16_t c = make_cell(0, 0);
+  s.f_cell[0] = c;
+  std::memset(s.f_nb[0], NO_TILE, 4);
+  s.n_frontier = 1;
+  detail::place_tile(s, c, START_TYPE, 0);
+}
+
+// 残っていて、どこかに置ける種類のビット。
+inline uint32_t placeable_mask(const State& s) {
+  uint32_t m = 0;
+  for (int i = 0; i < s.n_frontier; ++i) m |= FIT_TYPES[s.f_req[i]];
+  return m & detail::remaining_mask(s);
+}
+
+inline void draw(State& s, int type) {
+  --s.remaining[type];
+  --s.n_remaining;
+  s.cur_type = static_cast<uint8_t>(type);
+  s.phase = AWAIT_MOVE;
+}
+
+inline void discard(State& s, int type) {
+  --s.remaining[type];
+  --s.n_remaining;
+}
+
+inline int draw_random(State& s, Rng& rng) {
+  uint32_t mask = placeable_mask(s);
+  for (;;) {
+    uint32_t k = rng.below(s.n_remaining);
+    int t = 0;
+    while (k >= s.remaining[t]) k -= s.remaining[t++];
+    if (mask >> t & 1) {
+      draw(s, t);
+      return t;
+    }
+    discard(s, t);
+  }
+}
+
+inline int chance_outcomes(const State& s, uint8_t* types, uint8_t* weights) {
+  uint32_t mask = placeable_mask(s);
+  int n = 0;
+  for (int t = 0; t < NUM_TYPES; ++t)
+    if (mask >> t & 1) {
+      types[n] = static_cast<uint8_t>(t);
+      weights[n++] = s.remaining[t];
+    }
+  return n;
+}
+
+inline int gen_moves(const State& s, uint32_t* out) {
+  if (s.phase != AWAIT_MOVE) return 0;
+  const int type = s.cur_type;
+  const bool can = s.supply[s.player] > 0;
+  int n = 0;
+  for (int i = 0; i < s.n_frontier; ++i) {
+    unsigned rots = FIT[s.f_req[i]][type];
+    if (!rots) continue;
+    unsigned occ_side = 0, occ_half = 0;
+    if (can) detail::occupancy(s, i, occ_side, occ_half);
+    uint32_t cm = static_cast<uint32_t>(s.f_cell[i]) << 6;
+    for (; rots; rots &= rots - 1) {
+      int rot = __builtin_ctz(rots);
+      uint32_t m = cm | (rot << 4);
+      out[n++] = m;
+      if (!can) continue;
+      for (int p = 0, np = NUM_PIECES[type][rot]; p < np; ++p)
+        if (!(SIDE_MASK[type][rot][p] & occ_side) && !(HALF_MASK[type][rot][p] & occ_half))
+          out[n++] = m | SLOT[type][rot][p];
+    }
+  }
+  return n;
+}
+
+inline uint32_t random_move(const State& s, Rng& rng) {
+  uint32_t buf[MAX_MOVES];
+  int n = gen_moves(s, buf);
+  return buf[rng.below(n)];
+}
+
+inline bool is_legal(const State& s, uint32_t m) {
+  if (s.phase != AWAIT_MOVE || (m >> 22) != 0) return false;
+  int rot = move_rot(m), slot = move_slot(m), type = s.cur_type;
+  int i = detail::find_frontier(s, move_cell(m));
+  if (i < 0 || slot >= NUM_SLOTS || !(FIT[s.f_req[i]][type] >> rot & 1)) return false;
+  if (slot == 0) return true;
+  int p = SLOT_PIECE[type][rot][slot];
+  if (p < 0 || s.supply[s.player] == 0) return false;
+  unsigned occ_side, occ_half;
+  detail::occupancy(s, i, occ_side, occ_half);
+  return !(SIDE_MASK[type][rot][p] & occ_side) && !(HALF_MASK[type][rot][p] & occ_half);
+}
+
+inline void apply(State& s, uint32_t m) {
+  const int type = s.cur_type, rot = move_rot(m), slot = move_slot(m), pl = s.player;
+  detail::place_tile(s, move_cell(m), type, rot);
+  const int base = s.tile_base[s.n_tiles - 1];
+  if (slot) {
+    int node = base + SLOT_PIECE[type][rot][slot];
+    ++s.meep[s.comp[node]][pl];
+    --s.supply[pl];
+    for (auto& n : s.meeple_node[pl])
+      if (n == NO_NODE) {
+        n = static_cast<uint16_t>(node);
+        break;
+      }
+  }
+  for (int p = 0, np = NUM_PIECES[type][rot]; p < np; ++p) {
+    if (KIND[type][rot][p] > ROAD) continue;
+    int r = s.comp[base + p];
+    if (s.open[r] == 0 && detail::occupied(s, r)) {
+      int tiles, pennants;
+      detail::count_tiles(s, r, tiles, pennants);
+      detail::award(s, r, KIND[type][rot][p] == CITY ? 2 * (tiles + pennants) : tiles);
+    }
+  }
+  for (int i = 0; i < s.n_mon; ++i) {
+    if (s.mon_cnt[i] != 8) continue;
+    int t = s.mon_tile[i];
+    int node = s.tile_base[t] + MONASTERY_PIECE[s.tile_type[t]][s.tile_rot[t]];
+    if (detail::occupied(s, node)) detail::award(s, node, 9);
+  }
+  s.player ^= 1;
+  s.phase = AWAIT_DRAW;
+  if (s.n_remaining == 0 || placeable_mask(s) == 0) detail::finish(s);
+}
+
+// 今終局したら、の得点。終局後は確定得点。
+inline void projected_scores(const State& s, int out[2]) {
+  out[0] = s.score[0];
+  out[1] = s.score[1];
+  if (s.phase == OVER) return;
+  uint16_t seen[2 * MEEPLES];
+  int ns = 0;
+  for (const auto& row : s.meeple_node)
+    for (uint16_t n : row) {
+      if (n == NO_NODE) continue;
+      int r = s.comp[n];
+      bool dup = false;
+      for (int k = 0; k < ns; ++k) dup |= seen[k] == r;
+      if (dup) continue;
+      seen[ns++] = static_cast<uint16_t>(r);
+      int pts = detail::end_points(s, r);
+      int m0 = s.meep[r][0], m1 = s.meep[r][1];
+      if (m0 >= m1) out[0] += pts;
+      if (m1 >= m0) out[1] += pts;
+    }
+}
+
+}  // namespace ccarcassonne
