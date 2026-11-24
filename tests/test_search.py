@@ -57,6 +57,7 @@ def test_config_defaults():
     assert (c.slots, c.leaf_batch, c.threads, c.token_multiple, c.random_sym) == (1, 8, 0, 32, True)
     assert (c.c_puct, c.fpu_reduction, c.pw_c, c.pw_alpha) == (1.5, 0.2, 1.0, 0.5)
     assert (c.dirichlet_total_alpha, c.dirichlet_epsilon) == pytest.approx((10.83, 0.25))
+    assert c.root_expand_all is False
     c = cc.SearchConfig(slots=3, leaf_batch=2)
     assert (c.slots, c.leaf_batch) == (3, 2)
     for bad in (dict(slots=0), dict(leaf_batch=0), dict(token_multiple=0), dict(dirichlet_epsilon=1.5)):
@@ -254,11 +255,12 @@ def stats_of(session, slot):
             float(st["value"]), float(st["raw"]), st["sims"]]
 
 
-def test_deterministic_across_threads_and_slots():
+@pytest.mark.parametrize("expand", [False, True])
+def test_deterministic_across_threads_and_slots(expand):
     games = [midgame(20 + i) for i in range(6)]
 
     def go(slots, order, threads):
-        s = cc.SearchSession(cc.SearchConfig(slots=slots, threads=threads, leaf_batch=8))
+        s = cc.SearchSession(cc.SearchConfig(slots=slots, threads=threads, leaf_batch=8, root_expand_all=expand))
         for i, slot in enumerate(order):
             s.set_root(slot, games[i], 150 + 10 * i, True, 100 + i)
         run(s)
@@ -267,7 +269,7 @@ def test_deterministic_across_threads_and_slots():
     a = go(6, list(range(6)), 1)
     assert go(6, list(range(6)), 4) == a
     assert go(9, [8, 0, 5, 2, 7, 3], 3) == a
-    b = cc.SearchSession(cc.SearchConfig(slots=1))
+    b = cc.SearchSession(cc.SearchConfig(slots=1, root_expand_all=expand))
     b.set_root(0, games[0], 150, True, 101)  # seed が違う
     run(b)
     assert stats_of(b, 0)[1] != a[0][1]
@@ -333,11 +335,71 @@ def test_dirichlet_noise():
     assert d_flat < d_on
 
 
+# ---- 根の全展開 --------------------------------------------------------------------------------
+
+
+def test_root_expand_all_visits_every_move():
+    g = midgame(6)
+    n = len(g.legal_moves())
+    s = cc.SearchSession(cc.SearchConfig(leaf_batch=4, root_expand_all=True))
+    s.set_root(0, g, 200, False, 1)
+    s.apply(*fixed_eval(s.collect()))  # 根の評価
+    b = s.collect()  # 全展開: leaf_batch を超えて全合法手（置いた直後の葉）
+    assert b["tokens"].shape[0] == n > 4 and set(b["phase"].tolist()) == {cc.AWAIT_DRAW}
+    s.apply(*fixed_eval(b))
+    s.check_tree(0)
+    assert np.all(s.root_visits(0) == 1)
+    run(s)
+    s.check_tree(0)
+    st = root_stats(s, 0)
+    assert st["visits"].min() >= 1 and st["sims"] == 200 == st["visits"].sum()
+
+
+def test_root_expand_all_exceeds_simulations():
+    g = midgame(7)
+    n = len(g.legal_moves())
+    assert n > 5
+    s = search(g, 5, root_expand_all=True)
+    st = root_stats(s, 0)
+    assert np.all(st["visits"] == 1) and st["sims"] == n
+    # 各手の Q は置いた直後の評価（1手読みの得点差の tanh）
+    np.testing.assert_allclose(st["q"], [np.tanh(one_ply(g, m) / 10) for m in st["moves"].tolist()], atol=1e-6)
+
+
+def test_root_expand_all_terminal_moves(r0):
+    """最後の1手: 全部の手が終局。全展開は collect の中で終わり、各手の Q が厳密な値。"""
+    g, values = r0[0]
+    s = cc.SearchSession(cc.SearchConfig(leaf_batch=4, root_expand_all=True))
+    s.set_root(0, g, 1, False, 1)
+    s.apply(*fixed_eval(s.collect()))
+    b = s.collect()
+    assert b["tokens"].shape[0] == 0
+    assert s.apply(*fixed_eval(b)).tolist() == [0]
+    s.check_tree(0)
+    st = root_stats(s, 0)
+    assert st["sims"] == len(values) and np.all(st["visits"] == 1)
+    assert st["q"].tolist() == [values[m] for m in st["moves"].tolist()]
+
+
+def test_root_expand_all_mixed_slots():
+    """全展開の slot と探索数の違う slot が混ざっても、それぞれ終えて不変条件を保つ。"""
+    games = [midgame(50 + i) for i in range(4)]
+    s = cc.SearchSession(cc.SearchConfig(slots=4, leaf_batch=3, threads=2, root_expand_all=True))
+    budgets = [3, 300, 1, 80]
+    for i, g in enumerate(games):
+        s.set_root(i, g, budgets[i], True, i)
+    run(s, check=True, slots=range(4))
+    for i, g in enumerate(games):
+        n = len(g.legal_moves())
+        assert s.simulations(i) == max(budgets[i], n) == s.root_visits(i).sum()
+        assert s.root_visits(i).min() >= 1
+
+
 # ---- 根の選択・葉の束の大きさ・強さ --------------------------------------------------------------
 # 一様な事前確率では、既定の FPU だと根の手を取りこぼす（docs/SEARCH.md §4「決まった評価器の強さ」）。
-# 根の全合法手を訪れる fpu_reduction=-2 で比べる。
+# 根の全展開（FPU は既定のまま）で比べる。
 
-WIDE = dict(fpu_reduction=-2.0)
+WIDE = dict(root_expand_all=True)
 
 
 def one_ply(g, m):
@@ -362,9 +424,12 @@ def picked_one_ply(games, sims, **config):
 
 def test_root_choice_does_not_miss_one_ply_best(spread_positions):
     best = np.array([max(one_ply(g, m) for m in g.legal_moves().tolist()) for g in spread_positions])
-    for lb in (1, 32):
-        loss = best - picked_one_ply(spread_positions, 200, leaf_batch=lb, **WIDE)
-        assert loss.min() >= 0 and loss.mean() <= 0.5, (lb, loss)
+    loss = best - picked_one_ply(spread_positions, 200, leaf_batch=1, **WIDE)
+    assert np.all(loss == 0), loss
+    loss = best - picked_one_ply(spread_positions, 200, leaf_batch=32, **WIDE)  # virtual loss で少しずれる（実測 2 局面で 2 点）
+    assert loss.min() >= 0 and loss.mean() <= 0.5, loss
+    loss = best - picked_one_ply(spread_positions, 200, leaf_batch=1)  # 全展開なし: 取りこぼす（実測 平均 1.9 点）
+    assert loss.mean() > 1, loss
 
 
 def test_leaf_batch_agreement(spread_positions):
@@ -374,7 +439,7 @@ def test_leaf_batch_agreement(spread_positions):
 
 
 def test_leaf_batch_strength_similar():
-    w, d, l = play_match(8, seed=3, players=[dict(leaf_batch=1, **WIDE), dict(leaf_batch=32, **WIDE)], simulations=64)
+    w, d, l = play_match(8, seed=3, players=[dict(leaf_batch=1, **WIDE), dict(leaf_batch=32, **WIDE)], simulations=200)
     assert 1 <= w + d / 2 <= 7, (w, d, l)
 
 

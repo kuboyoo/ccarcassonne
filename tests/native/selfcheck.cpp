@@ -216,6 +216,7 @@ static void check_search(int rounds, Rng& rng) {
   cfg.threads = 3;
   cfg.leaf_batch = 1 + static_cast<int>(rng.below(24));
   cfg.random_sym = rng.below(2);
+  cfg.root_expand_all = rng.below(2);
   SearchConfig one = cfg;
   one.threads = 1;
   SearchSession a(cfg), b(one);

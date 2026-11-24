@@ -26,6 +26,7 @@ struct SearchConfig {
   double dirichlet_epsilon = 0.25;
   bool random_sym = true;
   int token_multiple = 32;
+  bool root_expand_all = false;  // 根の評価の直後に根の全合法手を1回ずつ訪れる
 
   // 不正なら理由を返す。
   const char* invalid() const {
@@ -208,6 +209,31 @@ struct SearchSlot {
     leaves.push_back(Leaf{s, target, static_cast<int32_t>(begin), static_cast<int32_t>(path.size() - begin), sym});
   }
 
+  // 根の全展開（docs/SEARCH.md §2）: 根の全合法手の「置いた直後」を葉にする（終局する手はその場で戻す）。
+  // leaf_batch を超えてよく、合法手の数が simulations を超えるときは simulations をそこまで増やす。
+  void expand_root(const SearchConfig& cfg) {
+    using namespace search_detail;
+    const int first = nodes[0].first_edge, n = nodes[0].n_edges;
+    simulations = std::max(simulations, n);
+    for (int e = first; e < first + n; ++e) {
+      State s = root;
+      apply(s, edges[e].move);
+      const size_t begin = path.size();
+      path.push_back(node_step(0));
+      path.push_back(edge_step(e));
+      ++started;
+      if (s.phase == OVER) {
+        edges[e].flags |= EDGE_TERMINAL;
+        backup(begin, path.size(), terminal_value(s), false);
+        path.resize(begin);
+        ++done;
+      } else {
+        edges[e].flags |= EDGE_PENDING;
+        add_leaf(s, edge_step(e), begin, cfg);
+      }
+    }
+  }
+
   // 葉を集める（docs/SEARCH.md §2・§3）。
   void collect(const SearchConfig& cfg) {
     using namespace search_detail;
@@ -217,6 +243,10 @@ struct SearchSlot {
     if (!root_evaluated()) {
       path.push_back(node_step(0));
       add_leaf(root, node_step(0), 0, cfg);
+      return;
+    }
+    if (cfg.root_expand_all && started == 0) {
+      expand_root(cfg);
       return;
     }
     while (static_cast<int>(leaves.size()) < cfg.leaf_batch && started < simulations) {
