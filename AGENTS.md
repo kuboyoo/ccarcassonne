@@ -28,8 +28,14 @@
 .venv/bin/pip install -e .          # 拡張をビルド
 .venv/bin/python -m pytest -q       # 通常のテスト
 .venv/bin/python -m pytest -q -m performance   # 性能の計測（通常のテストから分離）
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j && ctest --test-dir build   # C++ 単体・サニタイザ・ベンチ
+cmake -S . -B build -DCCARCASSONNE_NATIVE=ON && cmake --build build -j && ctest --test-dir build   # C++ 自己検査
+build/bench_playout                                                    # ベンチ（native）
+cmake -S . -B build/asan -DCCARCASSONNE_SANITIZE=ON && cmake --build build/asan -j && build/asan/selfcheck   # ASan/UBSan
+.venv/bin/python tools/gen_tiles.py                 # タイル表を作り直す
+.venv/bin/python tools/gen_reference_traces.py      # 基準の棋譜を作り直す（../carcassonne-research が要る）
 ```
+
+`.venv` は `python3 -m venv .venv && .venv/bin/pip install numpy pytest pybind11 scikit-build-core` で作る。
 
 ## 禁止
 

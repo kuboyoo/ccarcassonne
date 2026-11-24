@@ -45,8 +45,8 @@ move = (cell << 6) | (rot << 4) | slot        // uint32、22 bit
 | 5〜12 | 半辺 0〜7 に接する草原の断片（その断片が接する半辺のうち最小のもの） |
 | 13 | 修道院 |
 
-盤面の窓に依存しないので、網の構成を変えても棋譜と探索の木はそのまま使える。網の方策の添字は
-観測の窓から導く（§7）。
+盤面の切り出し方に依存しないので、網の構成を変えても棋譜と探索の木はそのまま使える。網の方策の添字は
+観測のトークンの並びから導く（§7）。
 
 ## 3. タイル表（生成物）
 
@@ -59,6 +59,9 @@ carcassonne-research の `tiles.py` と同じ規則にする（差分テスト�
   `SIDE_PIECE[4]`、`HALF_PIECE[8]`、`SLOT_PIECE[14]`（無効は -1）、`MONASTERY_PIECE`
 - (type, rot, piece) ごと: `KIND`、`SIDE_MASK`（4bit）、`HALF_MASK`（8bit）、`PENNANT`、`CITY_ADJ`（草原が接する都市断片のビット）、`SLOT`
 - `FIT[256][24]`: 空きマスの要求（辺ごと2bit、0は要求なし）と種類から、置ける回転のビット（4bit）。合法配置は表引き1回。
+- `FIT_TYPES[256]`: 要求ごとに、置ける回転が1つ以上ある種類のビット（24bit）。`placeable_mask` は frontier の OR だけ。
+
+`gen_tiles.py` は表を Python のデータとしても返す（テストが基準と照合し、ヘッダが最新かも確かめる）。
 
 ## 4. 局面
 
@@ -128,11 +131,15 @@ init → AWAIT_DRAW ⇄ AWAIT_MOVE → … → OVER
 
 ### 合法手生成
 
+**合法手は必ず網羅的に列挙する。** ルール上置ける「マス × 回転 × ミープルの置き場所（置かないを含む）」を1つ残らず返し、
+エンジンの側で手を間引かない（完成する地物に置く手、得にならない手も含む）。間引きは探索や網の仕事。
+省くのは、回して同じ形になる回転の重複だけ（結果の局面が同一）。網羅性は §6 の「合法手の網羅」で確かめる。
+
 frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を得る。手持ちがあれば、そのマスの4辺の隣の地物が
 占有されているか（辺4bit＋半辺8bit）を1回だけ求め（回転に依存しない）、回転ごとに各断片の
 `SIDE_MASK` / `HALF_MASK` と重ならなければ置ける。修道院は常に置ける。
 
-- `gen_moves(const State&, uint32_t* out) -> n`（上限 `MAX_MOVES`）
+- `gen_moves(const State&, uint32_t* out) -> n`（上限 `MAX_MOVES` = 146マス×4回転×(置かない＋8断片) = 5,256）
 - `placeable_mask(const State&) -> uint32_t`（置ける種類のビット）
 - `random_move(const State&, Rng&) -> move`（全合法手から一様）
 
@@ -149,40 +156,71 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
    循環リストをたどって得点を求め、最多の側に加点し、ミープルを返す。
 7. 手番交代。山札が空か、残りに置ける種類がなければ、残りを捨てて終局処理（`meeple_node` の地物を得点）。
 
-`projected_scores(const State&, int out[2])` は「今終局したら」の得点（局面は変えない）。
+`projected_scores(const State&, int out[2])` は「今終局したら」の得点（局面は変えない）。終局後は確定得点。
+
+- 未完成の地物（終局時・`projected_scores`）は、`meeple_node` から地物の代表を重複なく集めて数える。草原は
+  ノードごとの `CITY_ADJ` から都市の代表を重複なく集め、`open == 0` のものを数える。
+- 乱数 `Rng` は splitmix64。範囲の一様整数は 64bit 乗算の上位（偏りは 2^-64 程度で無視する）。
+
+### Python binding（M1 の最小）
+
+`ccarcassonne`（拡張 `ccarcassonne._core`）。手は packed 整数のまま扱い、オブジェクトの一覧は返さない。
+
+- `Game()`（init 済み）、`copy()`、`snapshot() -> bytes`、`Game.from_snapshot(bytes)`
+- 読み出し: `phase`（`AWAIT_DRAW`=0 / `AWAIT_MOVE`=1 / `OVER`=2）、`player`、`cur_type`、`scores`、`supply`、
+  `remaining`（24要素）、`tiles() -> int32[n,4]`（置いた順の x, y, type, rot）、
+  `meeples() -> int32[n,4]`（盤上のミープルの player, x, y, slot。網羅のテストが占有を独立に求めるのに使う）
+- 引き: `draw(type)`、`discard(type)`（ともに検証つき、不正なら `ValueError`）、`draw_random(Rng) -> type`、
+  `chance_outcomes() -> (types, weights)`、`placeable_mask()`
+- 手: `legal_moves() -> uint32[n]`、`is_legal(move)`、`apply(move)`（検証つき）、`apply_trusted(move)`、
+  `projected_scores()`
+- 補助: `Rng(seed)`（`below(n)` は [0, n) の一様整数）、`pack_move(x, y, rot, slot)`、
+  `unpack_move(move) -> (x, y, rot, slot)`、定数 `NUM_TYPES`・`START_TYPE`
 
 ## 6. 検証
 
 1. **タイル表**: 生成した表が、carcassonne-research の `tiles.py` から書き出した基準（`tests/data/variants_reference.json`）と一致。
-   枚数の合計72。`FIT` は 256×24 の全通りを素朴な判定と照合。
+   枚数の合計72。`FIT` は 256×24 の全通りを素朴な判定と照合。`gen_tiles.py` で作り直して差分が出ない。
 2. **手書きの場面**: ルールの各項（都市・道・修道院の完成、盾、同数、1枚で2断片の数え方、草原、占有の判定、
    置けないタイルの捨て、終局）を1つずつ。
 3. **参照実装との差分**: carcassonne-research の Python エンジン（独立実装と100局全手一致）で作った基準の棋譜
    （`tools/gen_reference_traces.py`、`tests/data/traces_*.jsonl.gz`）を再生し、毎手、合法手の集合・得点・手持ちの
    ミープル・捨て札・終局が一致。全手の一覧つき30局＋合法手はハッシュだけの1,000局。ミープルを置く確率を
    変えた乱択（0.3 と 0.9）で作る。テストの実行時に carcassonne-research は要らない。
-4. **性質**: `static_assert`（サイズ・trivially copyable）、複製の独立性、スナップショットの往復、
+   - 手の変換: 参照の variant 番号＝回転数。piece → slot は「都市・道: 1+最小の辺」「草原: 5+最小の半辺」「修道院: 13」。
+   - 参照は山札の並びを持ち内部で引くので、引くたびに「捨てた種類の列」と「引いた種類」を記録し、こちらは
+     `discard` / `draw` で再生する。終局の手は引きを記録せず、残りの捨ては `apply` の終局処理が行う。
+   - 1局は JSON 1行: `seed`、`meeple_prob`、初手前の `disc`・`draw`、手ごとに `move`、着手後の `scores`・`supply`・
+     `proj`（projected_scores）・`player`・`disc`・`draw`（終局なら null）、着手前の合法手（`legal` は昇順の全一覧、
+     ハッシュの局は `n_legal` と `legal_hash` = 昇順の uint32 リトルエンディアン列の blake2b 8バイト）。
+4. **合法手の網羅**: エンジンの表引きや frontier を使わない素朴な判定（テスト側の独立実装。盤上の全タイルの周囲の
+   全マス × 4回転 × 14個の slot を1つずつ、タイル定義から直接ルールどおりに判定）で作った合法手の集合と、
+   `gen_moves` の結果が、乱択の対局の毎手で完全に一致（回転の重複は局面が同一であることを確かめて同一視）。
+   `is_legal` は全候補について `gen_moves` に含まれるかどうかと一致。
+5. **性質**: `static_assert`（サイズ・trivially copyable）、複製の独立性、スナップショットの往復、
    `chance_outcomes` と `draw_random` の分布の一致、ミープルの保存（手持ち＋盤上＝7）、置いた枚数＋残り＋捨て＝72。
-5. **サニタイザ**: C++ の自己検査（乱択10,000局で不変条件を確かめる）を ASan/UBSan で回す。
-6. **性能**: `pytest -m performance` と `bench/` に分ける。倍率は同じ実行内の比で出す。
+6. **サニタイザ**: C++ の自己検査（`tests/native/selfcheck.cpp`、乱択10,000局でミープル保存・72枚の保存・
+   comp/next/size の整合・frontier の整合を確かめる）を、`CCARCASSONNE_SANITIZE=ON` の ASan/UBSan ビルドでも回す。
+7. **性能**: `pytest -m performance` と `bench/` に分ける。倍率は同じ実行内の比で出す。
 
-## 7. 観測と行動の添字（M2）
+## 7. 観測と方策の添字（M2）
 
-- `encode(const State&, W, planes*, globals*)`: 外接矩形の中心に合わせた W×W の窓に、手番側から見た平面を書く。
-  平面の仕様は `dlcarcassonne/docs/DESIGN.md` と合わせて M2 で確定する。地物の集計（開いた辺の数、タイル数、
-  ミープルの多数派、完成の有無）を各マスの辺・半辺ごとに書き、網が連結成分を数え直さなくて済むようにする。
-- 方策の添字: `((wy*W + wx)*4 + rot)*14 + slot`。窓の外の手は添字を持たない（合法手 ID の一覧から外れる。
-  エンジン自体は窓の外も正しく扱う）。乱択300局の外接矩形の一辺は中央値15・最大19。
-- 盤の対称（回転4×反転2）の変換表を持つ（学習データの水増し用。タイル集合は反転で閉じている）。
-- 符号化の版と fingerprint を返す（チェックポイントと棋譜に持たせる）。
-- スナップショットの束から特徴量を一括で作る（`encode_snapshots`、GIL 解放）。
+仕様の正本は `docs/OBSERVATION.md`（トークンの列。窓に切り出した平面は使わない）。エンジンは次を持つ。
+
+- 局面の束の符号化（局面ごとに盤の対称 `sym` を指定、C++ が numpy へ直接書く、GIL 解放）。
+- 棋譜の束からの一括の再生と符号化（学習の replay 用）。再生した最終得点を棋譜の値と照合する。
+- 手と方策の添字の対応、盤の対称による手の変換（タイル集合は反転で閉じている）。
+- 符号化の版と fingerprint（チェックポイントと棋譜に持たせる）。
+- 小さいスナップショット（置いたタイルの列・ミープル・得点・山札の残りから局面を作り直す。約350バイト）。
 
 ## 8. 木探索（M3）
 
 - 多数局ロックステップ: `collect()` が全局の木を降りて葉を集め、特徴量と合法手 ID を平らな配列で返す。
   Python が網を1回実行し、`apply()` が事前確率と価値を返す。局ごとに別スレッド、ロックなし、決定的。
 - 「引き → 置く」の2層。引きの節点は種類で集約し、progressive widening を選べる。
-- 節点と辺は添字で指す配列。辺16バイト。手をまたぐ木の再利用（実際の引きが子にない場合は作り直す）。
+- 葉は確率節点（置いた直後）で価値を評価し、再訪で引きの子を足して決定節点で方策と価値を評価する
+  （`dlcarcassonne/docs/DESIGN.md` §4）。
+- 節点と辺は添字で指す配列。辺16バイト。手をまたぐ木の再利用はしない（dlsplendor で有無の差なし）。
 - 根の統計（訪問数・Q・事前確率）、探索数、時間制限、葉の束の大きさを外から変えられる。
 - 対局基盤: seed で再現、先後入れ替え、同時局数の上限と木の置き場の使い回し。
 
@@ -195,19 +233,22 @@ tools/gen_reference_traces.py   基準の棋譜を作る（carcassonne-research 
 include/ccarcassonne/           ヘッダだけのコア（tiles_generated.h、engine.h、…）
 src/bindings.cpp                pybind11
 python/ccarcassonne/            Python パッケージ
-tests/                          pytest（tests/native/ は C++ の自己検査）
+tests/                          pytest（tests/native/ は C++ の自己検査、tests/data/ は基準の棋譜とタイル表）
 bench/                          マイクロベンチ
 ```
 
-CMake を正とし、Python の拡張は同じ CMakeLists から作る（scikit-build-core）。C++17、`-O3`、
+CMake を正とし、Python の拡張は同じ CMakeLists から作る（scikit-build-core、`pyproject.toml`。pytest の設定と
+`performance` マーカーもここ）。CMake 単体（`SKBUILD` なし）では自己検査 `selfcheck` とベンチ `bench_playout` を作る。C++17、`-O3`、
 `CCARCASSONNE_NATIVE=ON` で `-march=native`（手元用）。
 
 ## 10. 性能目標（M1、1スレッド、native）
 
-| 項目 | 目標 |
-|---|---|
-| `sizeof(State)` | ≤ 4,096 バイト |
-| 乱択の対局（全合法手から一様、ミープルあり） | ≥ 200万手/秒（約2.8万局/秒） |
-| 局面の複製 | ≤ 100 ns |
+| 項目 | 目標 | M1 の実測（2026-11-24、`bench_playout`） |
+|---|---|---|
+| `sizeof(State)` | ≤ 4,096 バイト | 3,722 バイト |
+| 乱択の対局（全合法手から一様、ミープルあり） | ≥ 200万手/秒（約2.8万局/秒） | 264〜273万手/秒（3.7〜3.8万局/秒） |
+| 局面の複製 | ≤ 100 ns | 30〜32 ns |
+
+合法手生成（中盤、約35手）は約55 ns。Python binding 経由の乱択（`legal_moves` → `apply_trusted`）は約1.1万局/秒。
 
 参考: carcassonne-research の Python 版は約350局/秒（乱択）。
