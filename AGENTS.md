@@ -31,6 +31,8 @@
 cmake -S . -B build -DCCARCASSONNE_NATIVE=ON && cmake --build build -j && ctest --test-dir build   # C++ 自己検査
 build/bench_playout                                                    # ベンチ（native）
 build/bench_search                                                     # 探索のベンチ（native、決まった評価器）
+build/bench_compare                                                    # carcassonne-research との比較用（docs/BENCHMARK.md）
+NUMBA_CACHE_DIR=<作業用> python bench/compare_research.py engine|search|selfplay   # 先方との比較（numba の入った環境で。docs/BENCHMARK.md）
 cmake -S . -B build/asan -DCCARCASSONNE_SANITIZE=ON && cmake --build build/asan -j && build/asan/selfcheck   # ASan/UBSan
 cmake -S . -B build/tsan -DCCARCASSONNE_TSAN=ON && cmake --build build/tsan -j && build/tsan/selfcheck 1000   # TSan
 .venv/bin/python tools/gen_tiles.py                 # タイル表を作り直す
