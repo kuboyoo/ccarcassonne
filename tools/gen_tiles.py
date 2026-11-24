@@ -102,6 +102,58 @@ def build() -> dict:
     return {"types": types, "start": start}
 
 
+NUM_SYMS = 8
+
+
+def sym_side(d: int, sym: int) -> int:
+    """盤の対称 sym（時計回りに90度を sym&3 回、sym&4 なら左右反転）で辺 d が移る先。"""
+    d = (d + (sym & 3)) % 4
+    return (4 - d) % 4 if sym & 4 else d
+
+
+def sym_half(h: int, sym: int) -> int:
+    d, k = divmod(h, 2)
+    return sym_side(d, sym) * 2 + (1 - k if sym & 4 else k)
+
+
+def _shape(pieces: list[dict], sym: int) -> frozenset:
+    """sym をかけた断片の集合（向きの番号に依らない比較用）。"""
+    cities = [frozenset(sym_side(s, sym) for s in p["sides"]) for p in pieces if p["kind"] == CITY]
+    return frozenset(
+        (
+            p["kind"],
+            frozenset(sym_side(s, sym) for s in p["sides"]),
+            frozenset(sym_half(h, sym) for h in p["halves"]),
+            p["pennant"],
+            frozenset(cities[c] for c in p["city_adj"]),
+        )
+        for p in pieces
+    )
+
+
+def symmetries(types: list[dict]) -> dict:
+    """[type][sym] の種類、[type][rot][sym] の回転、[type][rot][sym][slot] の slot（無効は -1）。"""
+    where = {_shape(v["pieces"], 0): (t, r) for t, ty in enumerate(types) for r, v in enumerate(ty["variants"])}
+    sym_type = [[0] * NUM_SYMS for _ in types]
+    sym_rot = [[[0] * NUM_SYMS for _ in range(4)] for _ in types]
+    sym_slot = [[[[-1] * NUM_SLOTS for _ in range(NUM_SYMS)] for _ in range(4)] for _ in types]
+    for t, ty in enumerate(types):
+        for r, v in enumerate(ty["variants"]):
+            for sym in range(NUM_SYMS):
+                t2, r2 = where[_shape(v["pieces"], sym)]  # タイル集合は対称で閉じている
+                assert r == 0 or sym_type[t][sym] == t2
+                sym_type[t][sym], sym_rot[t][r][sym] = t2, r2
+                slots = sym_slot[t][r][sym]
+                slots[0] = 0
+                for p in v["pieces"]:
+                    moved = {**p, "sides": [sym_side(s, sym) for s in p["sides"]],
+                             "halves": [sym_half(h, sym) for h in p["halves"]]}
+                    slots[slot_of(p)] = slot_of(moved)
+    for t, ty in enumerate(types):
+        assert types[sym_type[t][4]]["count"] == ty["count"]  # 反転で移る種類どうしの枚数が等しい
+    return {"type": sym_type, "rot": sym_rot, "slot": sym_slot}
+
+
 def fit_rots(req: int, variants: list[dict]) -> int:
     bits = 0
     for rot, v in enumerate(variants):
@@ -140,6 +192,8 @@ def render() -> str:
         return next((i for i, p in enumerate(v["pieces"]) if p["kind"] == MONASTERY), -1)
 
     fit = [[fit_rots(req, t["variants"]) for t in types] for req in range(256)]
+    sym = symmetries(types)
+    assert all(row == tb["start"] for row in sym["type"][tb["start"]])
     fit_types = [sum(1 << ti for ti in range(n) if fit[req][ti]) for req in range(256)]
     total_pieces = sum(t["count"] * len(t["variants"][0]["pieces"]) for t in types)
 
@@ -178,6 +232,12 @@ def render() -> str:
         f"constexpr uint8_t PENNANT[{n}][4][{MAX_PIECES}] = {_arr(per_piece(lambda p: p['pennant'], 0))};",
         f"constexpr uint8_t CITY_ADJ[{n}][4][{MAX_PIECES}] = {_arr(per_piece(lambda p: sum(1 << c for c in p['city_adj']), 0))};",
         f"constexpr uint8_t SLOT[{n}][4][{MAX_PIECES}] = {_arr(per_piece(slot_of, 0))};",
+        "",
+        f"// 盤の対称 sym（0〜{NUM_SYMS - 1}。docs/OBSERVATION.md「対称」）",
+        f"constexpr int NUM_SYMS = {NUM_SYMS};",
+        f"constexpr uint8_t SYM_TYPE[{n}][{NUM_SYMS}] = {_arr(sym['type'])};",
+        f"constexpr uint8_t SYM_ROT[{n}][4][{NUM_SYMS}] = {_arr(sym['rot'])};",
+        f"constexpr int8_t SYM_SLOT[{n}][4][{NUM_SYMS}][{NUM_SLOTS}] = {_arr(sym['slot'])};",
         "",
         "// [req][type]: 置ける回転のビット。req は辺ごと2bit（0 は要求なし）",
         f"constexpr uint8_t FIT[256][{n}] = {_arr(fit)};",

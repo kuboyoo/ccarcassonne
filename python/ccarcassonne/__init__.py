@@ -1,14 +1,24 @@
-"""カルカソンヌ（基本72枚・2人対戦）のルールエンジン。docs/DESIGN.md を参照。"""
+"""カルカソンヌ（基本72枚・2人対戦）のルールエンジン。docs/DESIGN.md と docs/OBSERVATION.md を参照。"""
 
 from ._core import (
     AWAIT_DRAW,
     AWAIT_MOVE,
     NUM_TYPES,
+    OBSERVATION_FINGERPRINT,
+    OBSERVATION_VERSION,
     OVER,
     START_TYPE,
     Game,
     Rng,
+    encode,
+    encode_positions,
+    global_feature_names,
+    greedy_move,
     pack_move,
+    play_greedy_games,
+    token_feature_names,
+    transform_move,
+    transform_type,
     unpack_move,
 )
 
@@ -16,10 +26,20 @@ __all__ = [
     "AWAIT_DRAW",
     "AWAIT_MOVE",
     "NUM_TYPES",
+    "OBSERVATION_FINGERPRINT",
+    "OBSERVATION_VERSION",
     "OVER",
     "START_TYPE",
     "Game",
     "Rng",
+    "encode",
+    "encode_positions",
+    "global_feature_names",
+    "greedy_move",
     "pack_move",
+    "play_greedy_games",
+    "token_feature_names",
+    "transform_move",
+    "transform_type",
     "unpack_move",
 ]

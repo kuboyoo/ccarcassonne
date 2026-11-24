@@ -54,6 +54,13 @@ static_assert(std::is_trivially_copyable<State>::value, "State must be trivially
 static_assert(std::is_standard_layout<State>::value, "State must be standard layout");
 static_assert(sizeof(State) <= 4096, "State must fit in 4 KiB");
 
+// 得点の記録（棋譜の再生で補助の教師を作るときだけ。docs/OBSERVATION.md「補助の教師」）。
+// 地物が得点されたとき、その地物の全ノードに書く。
+struct ScoreLog {
+  uint8_t owner[MAX_NODES];   // 点を取った側のビット（1: 先手、2: 後手）。0 は得点されていない
+  uint8_t points[MAX_NODES];  // 255 で切る
+};
+
 // splitmix64
 struct Rng {
   uint64_t s;
@@ -268,10 +275,21 @@ inline int end_points(const State& s, int r) {
 }
 
 // 最多の側（同数なら両者）に加点し、ミープルを返す。
-inline void award(State& s, int r, int points) {
+template <bool LOG>
+inline void award(State& s, int r, int points, ScoreLog* log) {
   int m0 = s.meep[r][0], m1 = s.meep[r][1];
   if (m0 >= m1) s.score[0] += points;
   if (m1 >= m0) s.score[1] += points;
+  if constexpr (LOG) {
+    uint8_t owner = static_cast<uint8_t>((m0 >= m1) | (m1 >= m0) << 1);
+    uint8_t pts = static_cast<uint8_t>(points < 255 ? points : 255);
+    int x = r;
+    do {
+      log->owner[x] = owner;
+      log->points[x] = pts;
+      x = s.next[x];
+    } while (x != r);
+  }
   s.supply[0] += m0;
   s.supply[1] += m1;
   s.meep[r][0] = s.meep[r][1] = 0;
@@ -280,12 +298,13 @@ inline void award(State& s, int r, int points) {
       if (n != NO_NODE && s.comp[n] == r) n = NO_NODE;
 }
 
-inline void finish(State& s) {
+template <bool LOG>
+inline void finish(State& s, ScoreLog* log) {
   std::memset(s.remaining, 0, sizeof s.remaining);
   s.n_remaining = 0;
   for (auto& row : s.meeple_node)
     for (uint16_t n : row)
-      if (n != NO_NODE && occupied(s, n)) award(s, s.comp[n], end_points(s, s.comp[n]));
+      if (n != NO_NODE && occupied(s, n)) award<LOG>(s, s.comp[n], end_points(s, s.comp[n]), log);
   s.phase = OVER;
 }
 
@@ -300,12 +319,14 @@ inline uint32_t remaining_mask(const State& s) {
 
 // ---- 進行 --------------------------------------------------------------------
 
-inline void init(State& s) {
+// sym: 開始タイルを盤の対称で変換して置く（対称の検証用。docs/OBSERVATION.md「対称」）。
+inline void init(State& s, int sym = 0) {
   std::memset(&s, 0, sizeof s);
   s.phase = AWAIT_DRAW;
   s.supply[0] = s.supply[1] = MEEPLES;
   for (int t = 0; t < NUM_TYPES; ++t) s.remaining[t] = TYPE_COUNT[t];
-  s.remaining[START_TYPE] -= 1;
+  const int type = SYM_TYPE[START_TYPE][sym];
+  s.remaining[type] -= 1;
   s.n_remaining = TOTAL_TILES - 1;
   for (auto& row : s.meeple_node)
     for (auto& n : row) n = NO_NODE;
@@ -313,7 +334,7 @@ inline void init(State& s) {
   s.f_cell[0] = c;
   std::memset(s.f_nb[0], NO_TILE, 4);
   s.n_frontier = 1;
-  detail::place_tile(s, c, START_TYPE, 0);
+  detail::place_tile(s, c, type, SYM_ROT[START_TYPE][0][sym]);
 }
 
 // 残っていて、どこかに置ける種類のビット。
@@ -403,9 +424,12 @@ inline bool is_legal(const State& s, uint32_t m) {
   return !(SIDE_MASK[type][rot][p] & occ_side) && !(HALF_MASK[type][rot][p] & occ_half);
 }
 
-inline void apply(State& s, uint32_t m) {
+namespace detail {
+
+template <bool LOG>
+inline void apply_impl(State& s, uint32_t m, ScoreLog* log) {
   const int type = s.cur_type, rot = move_rot(m), slot = move_slot(m), pl = s.player;
-  detail::place_tile(s, move_cell(m), type, rot);
+  place_tile(s, move_cell(m), type, rot);
   const int base = s.tile_base[s.n_tiles - 1];
   if (slot) {
     int node = base + SLOT_PIECE[type][rot][slot];
@@ -420,22 +444,29 @@ inline void apply(State& s, uint32_t m) {
   for (int p = 0, np = NUM_PIECES[type][rot]; p < np; ++p) {
     if (KIND[type][rot][p] > ROAD) continue;
     int r = s.comp[base + p];
-    if (s.open[r] == 0 && detail::occupied(s, r)) {
+    if (s.open[r] == 0 && occupied(s, r)) {
       int tiles, pennants;
-      detail::count_tiles(s, r, tiles, pennants);
-      detail::award(s, r, KIND[type][rot][p] == CITY ? 2 * (tiles + pennants) : tiles);
+      count_tiles(s, r, tiles, pennants);
+      award<LOG>(s, r, KIND[type][rot][p] == CITY ? 2 * (tiles + pennants) : tiles, log);
     }
   }
   for (int i = 0; i < s.n_mon; ++i) {
     if (s.mon_cnt[i] != 8) continue;
     int t = s.mon_tile[i];
     int node = s.tile_base[t] + MONASTERY_PIECE[s.tile_type[t]][s.tile_rot[t]];
-    if (detail::occupied(s, node)) detail::award(s, node, 9);
+    if (occupied(s, node)) award<LOG>(s, node, 9, log);
   }
   s.player ^= 1;
   s.phase = AWAIT_DRAW;
-  if (s.n_remaining == 0 || placeable_mask(s) == 0) detail::finish(s);
+  if (s.n_remaining == 0 || placeable_mask(s) == 0) finish<LOG>(s, log);
 }
+
+}  // namespace detail
+
+inline void apply(State& s, uint32_t m) { detail::apply_impl<false>(s, m, nullptr); }
+
+// 得点の記録つき（棋譜の再生用）。
+inline void apply(State& s, uint32_t m, ScoreLog& log) { detail::apply_impl<true>(s, m, &log); }
 
 // 今終局したら、の得点。終局後は確定得点。
 inline void projected_scores(const State& s, int out[2]) {

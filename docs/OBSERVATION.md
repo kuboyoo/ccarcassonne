@@ -166,4 +166,4 @@ KataGo は勝敗に加えて「終局時に各点がどちらの地になるか�
 - `transform_move(move, type, sym) -> move`: 種類 `type` のタイルを置く手の変換。`transform_type(type, sym) -> type`。
   `Game(sym)`: 開始タイルを `sym` で変換して置いた初期局面（対称の検証用。既定は 0）。
 - `OBSERVATION_VERSION`（=1）と `OBSERVATION_FINGERPRINT`（`token_feature_names()`・`global_feature_names()` と補助の教師の
-  形から計算する FNV-1a 64bit の16進）。現在の値: `FINGERPRINT_PLACEHOLDER`（テストが資料と照合する）。
+  形から計算する FNV-1a 64bit の16進）。現在の値: `17b91db71a60a30e`（テストが資料と照合する）。

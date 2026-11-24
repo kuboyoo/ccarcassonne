@@ -1,14 +1,19 @@
-// 最小の Python binding（docs/DESIGN.md §5 の「Python binding（M1 の最小）」）。
+// Python binding（docs/DESIGN.md §5 の「Python binding」、docs/OBSERVATION.md「API」）。一括・numpy・ID。
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <tuple>
+#include <vector>
 
 #include "ccarcassonne/engine.h"
+#include "ccarcassonne/greedy.h"
+#include "ccarcassonne/observation.h"
 
 namespace py = pybind11;
 using namespace ccarcassonne;
@@ -17,7 +22,10 @@ namespace {
 
 struct Game {
   State s;
-  Game() { init(s); }
+  explicit Game(int sym = 0) {
+    if (sym < 0 || sym >= NUM_SYMS) throw py::value_error("sym は 0〜7");
+    init(s, sym);
+  }
 
   void need(bool ok, const char* msg) const {
     if (!ok) throw py::value_error(msg);
@@ -32,6 +40,257 @@ py::tuple to_tuple(const T (&a)[N]) {
   return t;
 }
 
+template <class T>
+using Arr = py::array_t<T, py::array::c_style | py::array::forcecast>;
+
+void need(bool ok, const char* msg) {
+  if (!ok) throw py::value_error(msg);
+}
+
+int worker_count(int threads, int64_t items, int64_t per_worker) {
+  int hw = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
+  int w = threads > 0 ? threads : hw;
+  return static_cast<int>(std::max<int64_t>(1, std::min<int64_t>(w, (items + per_worker - 1) / per_worker)));
+}
+
+// [0, n) を workers 個の連続した区間に分けて並列に回す。fn(lo, hi, worker)。
+template <class F>
+void parallel_chunks(int64_t n, int workers, F fn) {
+  if (workers <= 1) {
+    fn(int64_t{0}, n, 0);
+    return;
+  }
+  std::vector<std::thread> pool;
+  for (int w = 0; w < workers; ++w) pool.emplace_back(fn, n * w / workers, n * (w + 1) / workers, w);
+  for (auto& th : pool) th.join();
+}
+
+// 符号化の出力（numpy の配列。aux_* は encode_positions のときだけ中身を持つ）。
+struct Outputs {
+  Arr<uint8_t> tokens;
+  Arr<int8_t> coords;
+  Arr<int16_t> features;
+  Arr<int32_t> n_tokens, n_frontier;
+  Arr<uint8_t> globals;
+  Arr<int8_t> aux_owner, aux_complete, aux_points, aux_filled;
+  Arr<int16_t> final_scores;
+  bool with_aux;
+
+  Outputs(py::ssize_t B, py::ssize_t T, bool aux)
+      : tokens({B, T, py::ssize_t{TOKEN_FEATURES}}),
+        coords({B, T, py::ssize_t{2}}),
+        features({B, T, py::ssize_t{PLACES}}),
+        n_tokens(B),
+        n_frontier(B),
+        globals({B, py::ssize_t{GLOBAL_FEATURES}}),
+        aux_owner(std::vector<py::ssize_t>{aux ? B : 0, T, PLACES}),
+        aux_complete(std::vector<py::ssize_t>{aux ? B : 0, T, 5}),
+        aux_points(std::vector<py::ssize_t>{aux ? B : 0, T, PLACES}),
+        aux_filled(std::vector<py::ssize_t>{aux ? B : 0, T}),
+        final_scores(std::vector<py::ssize_t>{aux ? B : 0, 2}),
+        with_aux(aux) {}
+
+  // 行 i の出力先を詰め物で初期化して返す。
+  EncodeRow row(py::ssize_t i, int T) {
+    auto at = [&](auto& a, size_t per) { return a.mutable_data() + static_cast<size_t>(i) * per; };
+    EncodeRow r{at(tokens, size_t(T) * TOKEN_FEATURES), at(coords, size_t(T) * 2), at(features, size_t(T) * PLACES),
+                at(globals, GLOBAL_FEATURES), at(n_tokens, 1), at(n_frontier, 1), nullptr, nullptr, nullptr, nullptr,
+                nullptr};
+    std::memset(r.tokens, 0, size_t(T) * TOKEN_FEATURES);
+    std::memset(r.coords, 0, size_t(T) * 2);
+    std::fill(r.features, r.features + size_t(T) * PLACES, int16_t{-1});
+    std::memset(r.globals, 0, GLOBAL_FEATURES);
+    *r.n_tokens = *r.n_frontier = 0;
+    if (with_aux) {
+      r.aux_owner = at(aux_owner, size_t(T) * PLACES);
+      r.aux_complete = at(aux_complete, size_t(T) * 5);
+      r.aux_points = at(aux_points, size_t(T) * PLACES);
+      r.aux_filled = at(aux_filled, size_t(T));
+      r.final_scores = at(final_scores, 2);
+      std::memset(r.aux_owner, -1, size_t(T) * PLACES);
+      std::memset(r.aux_complete, -1, size_t(T) * 5);
+      std::memset(r.aux_points, -1, size_t(T) * PLACES);
+      std::memset(r.aux_filled, -1, size_t(T));
+      r.final_scores[0] = r.final_scores[1] = 0;
+    }
+    return r;
+  }
+};
+
+// 全行を GIL を解放して並列に符号化し、numpy の dict を返す。encode_row(i, row, legal) は失敗の理由か nullptr を返す。
+// 合法手の添字はワーカーごとに連続した行の分を貯め、最後に行の順につなぐ。
+template <class F>
+py::dict encode_rows(py::ssize_t B, int T, int threads, bool aux, F encode_row) {
+  need(T >= 1 && T <= 4096, "T は 1〜4096");
+  Outputs out(B, T, aux);
+  const int workers = worker_count(threads, B, 16);
+  std::vector<std::vector<int32_t>> legal(workers);
+  std::vector<int32_t> n_legal(B);
+  std::vector<std::string> errors(workers);
+  std::vector<py::ssize_t> error_row(workers, -1);
+  {
+    py::gil_scoped_release release;
+    parallel_chunks(B, workers, [&](int64_t lo, int64_t hi, int w) {
+      for (int64_t i = lo; i < hi; ++i) {
+        size_t before = legal[w].size();
+        const char* err = encode_row(i, out.row(i, T), legal[w]);
+        if (err) {
+          errors[w] = err;
+          error_row[w] = i;
+          return;
+        }
+        n_legal[i] = static_cast<int32_t>(legal[w].size() - before);
+      }
+    });
+  }
+  for (int w = 0; w < workers; ++w)
+    if (error_row[w] >= 0) throw py::value_error("局面 " + std::to_string(error_row[w]) + ": " + errors[w]);
+  size_t total = 0;
+  for (auto& v : legal) total += v.size();
+  Arr<int32_t> ids(static_cast<py::ssize_t>(total));
+  Arr<int64_t> offsets(B + 1);
+  int32_t* dst = ids.mutable_data();
+  for (auto& v : legal) dst = std::copy(v.begin(), v.end(), dst);
+  int64_t* off = offsets.mutable_data();
+  off[0] = 0;
+  for (py::ssize_t i = 0; i < B; ++i) off[i + 1] = off[i] + n_legal[i];
+
+  py::dict d;
+  d["tokens"] = out.tokens;
+  d["coords"] = out.coords;
+  d["features"] = out.features;
+  d["n_tokens"] = out.n_tokens;
+  d["n_frontier"] = out.n_frontier;
+  d["globals"] = out.globals;
+  d["legal_ids"] = ids;
+  d["legal_offsets"] = offsets;
+  if (aux) {
+    d["aux_owner"] = out.aux_owner;
+    d["aux_complete"] = out.aux_complete;
+    d["aux_points"] = out.aux_points;
+    d["aux_filled"] = out.aux_filled;
+    d["final_scores"] = out.final_scores;
+  }
+  return d;
+}
+
+std::vector<uint8_t> check_syms(const Arr<int64_t>& syms, py::ssize_t B) {
+  need(syms.ndim() == 1 && syms.shape(0) == B, "syms の長さが局面の数と違う");
+  std::vector<uint8_t> out(B);
+  for (py::ssize_t i = 0; i < B; ++i) {
+    need(syms.data()[i] >= 0 && syms.data()[i] < NUM_SYMS, "sym は 0〜7");
+    out[i] = static_cast<uint8_t>(syms.data()[i]);
+  }
+  return out;
+}
+
+py::dict encode(py::sequence states, const Arr<int64_t>& syms, int T, int threads) {
+  const py::ssize_t B = static_cast<py::ssize_t>(py::len(states));
+  std::vector<const State*> ptr(B);
+  for (py::ssize_t i = 0; i < B; ++i) ptr[i] = &states[i].cast<const Game&>().s;
+  const std::vector<uint8_t> sym = check_syms(syms, B);
+  return encode_rows(B, T, threads, false, [&](int64_t i, const EncodeRow& row, std::vector<int32_t>& legal) {
+    return encode_state(*ptr[i], sym[i], T, row, legal);
+  });
+}
+
+// 棋譜の束（dict）の配列を持ち、形を確かめる。
+struct Bundle {
+  Arr<uint8_t> draws, discards;
+  Arr<int32_t> discard_offsets, game_offsets;
+  Arr<uint32_t> moves;
+  Arr<int16_t> final_scores;
+  GameBundle view;
+
+  explicit Bundle(const py::dict& g)
+      : draws(g["draws"]),
+        discards(g["discards"]),
+        discard_offsets(g["discard_offsets"]),
+        game_offsets(g["game_offsets"]),
+        moves(g["moves"]),
+        final_scores(g["final_scores"]) {
+    const py::ssize_t M = moves.size(), G = game_offsets.size() - 1;
+    need(G >= 0 && draws.size() == M && discard_offsets.size() == M + 1, "棋譜の束の配列の長さが合わない");
+    need(final_scores.size() == 2 * G, "final_scores は [局, 2]");
+    const int32_t* go = game_offsets.data();
+    const int32_t* d = discard_offsets.data();
+    need(go[0] == 0 && go[G] == M, "game_offsets は 0 から手の数まで");
+    for (py::ssize_t i = 0; i < G; ++i) need(go[i] <= go[i + 1], "game_offsets が減っている");
+    need(d[0] == 0 && d[M] == discards.size(), "discard_offsets は 0 から捨ての数まで");
+    for (py::ssize_t i = 0; i < M; ++i) need(d[i] <= d[i + 1], "discard_offsets が減っている");
+    view = GameBundle{draws.data(), discards.data(), d, moves.data(), go, final_scores.data(), static_cast<int>(G)};
+  }
+};
+
+py::dict encode_positions(const py::dict& games, const Arr<int64_t>& game_index, const Arr<int64_t>& ply,
+                          const Arr<int64_t>& phase, const Arr<int64_t>& syms, int T, int threads) {
+  const Bundle b(games);
+  const py::ssize_t B = game_index.size();
+  need(game_index.ndim() == 1 && ply.ndim() == 1 && phase.ndim() == 1, "game_index・ply・phase は1次元");
+  need(ply.size() == B && phase.size() == B, "game_index・ply・phase の長さが違う");
+  for (py::ssize_t i = 0; i < B; ++i) need(game_index.data()[i] >= 0 && game_index.data()[i] < b.view.n_games, "game_index が範囲外");
+  const std::vector<uint8_t> sym = check_syms(syms, B);
+  return encode_rows(B, T, threads, true, [&](int64_t i, const EncodeRow& row, std::vector<int32_t>& legal) {
+    State pos, fin;
+    ScoreLog log;
+    const int64_t p = ply.data()[i];
+    if (p < 0 || p > MAX_TILES) return "ply が範囲外";
+    const char* err = replay_game(b.view, static_cast<int>(game_index.data()[i]), static_cast<int>(p),
+                                  static_cast<int>(phase.data()[i]), pos, fin, log);
+    if (err) return err;
+    const AuxSource aux{&log, &fin};
+    return encode_state(pos, sym[i], T, row, legal, &aux);
+  });
+}
+
+py::dict play_greedy_games(int n, uint64_t seed, double epsilon, int threads) {
+  need(n >= 0, "n は0以上");
+  need(epsilon >= 0 && epsilon <= 1, "epsilon は 0〜1");
+  std::vector<uint64_t> seeds(n);
+  Rng master(seed);
+  for (auto& s : seeds) s = master.next();
+  std::vector<GameRecord> recs(n);
+  {
+    py::gil_scoped_release release;
+    parallel_chunks(n, worker_count(threads, n, 1), [&](int64_t lo, int64_t hi, int) {
+      for (int64_t i = lo; i < hi; ++i) play_greedy_game(seeds[i], epsilon, recs[i]);
+    });
+  }
+  py::ssize_t M = 0, D = 0;
+  for (const auto& r : recs) {
+    M += r.n_moves;
+    for (int k = 0; k < r.n_moves; ++k) D += r.n_discards[k];
+  }
+  Arr<uint8_t> draws(M), discards(D);
+  Arr<int32_t> discard_offsets(M + 1), game_offsets(n + 1);
+  Arr<uint32_t> moves(M);
+  Arr<int16_t> final_scores({py::ssize_t{n}, py::ssize_t{2}});
+  py::ssize_t m = 0, d = 0;
+  game_offsets.mutable_data()[0] = 0;
+  discard_offsets.mutable_data()[0] = 0;
+  for (int i = 0; i < n; ++i) {
+    const GameRecord& r = recs[i];
+    int nd = 0;
+    for (int k = 0; k < r.n_moves; ++k, ++m) {
+      draws.mutable_data()[m] = r.draws[k];
+      moves.mutable_data()[m] = r.moves[k];
+      for (int c = 0; c < r.n_discards[k]; ++c) discards.mutable_data()[d++] = r.discards[nd++];
+      discard_offsets.mutable_data()[m + 1] = static_cast<int32_t>(d);
+    }
+    game_offsets.mutable_data()[i + 1] = static_cast<int32_t>(m);
+    final_scores.mutable_data()[2 * i] = r.score[0];
+    final_scores.mutable_data()[2 * i + 1] = r.score[1];
+  }
+  py::dict out;
+  out["draws"] = draws;
+  out["discards"] = discards;
+  out["discard_offsets"] = discard_offsets;
+  out["moves"] = moves;
+  out["game_offsets"] = game_offsets;
+  out["final_scores"] = final_scores;
+  return out;
+}
+
 }  // namespace
 
 PYBIND11_MODULE(_core, m) {
@@ -41,6 +300,36 @@ PYBIND11_MODULE(_core, m) {
   m.attr("OVER") = static_cast<int>(OVER);
   m.attr("NUM_TYPES") = NUM_TYPES;
   m.attr("START_TYPE") = START_TYPE;
+  m.attr("OBSERVATION_VERSION") = OBSERVATION_VERSION;
+  m.attr("OBSERVATION_FINGERPRINT") = observation_fingerprint();
+
+  m.def("token_feature_names", &token_feature_names);
+  m.def("global_feature_names", &global_feature_names);
+  m.def("transform_type", [](int type, int sym) {
+    need(type >= 0 && type < NUM_TYPES, "種類の番号が範囲外");
+    need(sym >= 0 && sym < NUM_SYMS, "sym は 0〜7");
+    return transform_type(type, sym);
+  });
+  m.def("transform_move", [](uint32_t mv, int type, int sym) {
+    need(type >= 0 && type < NUM_TYPES, "種類の番号が範囲外");
+    need(sym >= 0 && sym < NUM_SYMS, "sym は 0〜7");
+    need((mv >> 22) == 0 && move_rot(mv) < NUM_ROT[type] && move_slot(mv) < NUM_SLOTS &&
+             SYM_SLOT[type][move_rot(mv)][sym][move_slot(mv)] >= 0,
+         "この種類の手ではない");
+    return transform_move(mv, type, sym);
+  });
+  m.def("encode", &encode, py::arg("states"), py::arg("syms"), py::arg("T"), py::arg("threads") = 0);
+  m.def("encode_positions", &encode_positions, py::arg("games"), py::arg("game_index"), py::arg("ply"),
+        py::arg("phase"), py::arg("syms"), py::arg("T"), py::arg("threads") = 0);
+  m.def("play_greedy_games", &play_greedy_games, py::arg("n"), py::arg("seed"), py::arg("epsilon") = 0.0,
+        py::arg("threads") = 0);
+  m.def(
+      "greedy_move",
+      [](const Game& g, Rng& rng, double epsilon) {
+        need(g.s.phase == AWAIT_MOVE, "置く局面ではない");
+        return greedy_move(g.s, rng, epsilon);
+      },
+      py::arg("game"), py::arg("rng"), py::arg("epsilon") = 0.0);
 
   m.def("pack_move", [](int x, int y, int rot, int slot) { return pack_move(x, y, rot, slot); });
   m.def("unpack_move", [](uint32_t mv) {
@@ -55,7 +344,7 @@ PYBIND11_MODULE(_core, m) {
       });
 
   py::class_<Game>(m, "Game")
-      .def(py::init<>())
+      .def(py::init<int>(), py::arg("sym") = 0)
       .def("copy", [](const Game& g) { return g; })
       .def("snapshot", [](const Game& g) { return py::bytes(reinterpret_cast<const char*>(&g.s), sizeof(State)); })
       .def_static("from_snapshot",
