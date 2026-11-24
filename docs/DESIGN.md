@@ -193,6 +193,16 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
   スカラーか、席ごとの2要素（先手・後手））
 - `OBSERVATION_VERSION`、`OBSERVATION_FINGERPRINT`、`token_feature_names()`、`global_feature_names()`
 
+### Python binding（M3 で足したもの）
+
+仕様は `docs/SEARCH.md` §3。
+
+- `SearchConfig(slots, leaf_batch, threads, c_puct, fpu_reduction, pw_c, pw_alpha, dirichlet_total_alpha,
+  dirichlet_epsilon, random_sym, token_multiple)`（キーワード引数、既定値は `docs/SEARCH.md` §3）
+- `SearchSession(config)`: `set_root(slot, game, simulations, noise, seed)`、`all_done()`、`collect() -> dict`、
+  `apply(priors, values) -> 終えた slot`（int32）、根の統計 `root_moves(slot)`・`root_visits(slot)`・`root_q(slot)`・
+  `root_priors(slot)`・`root_value(slot)`・`root_raw_value(slot)`・`simulations(slot)`、検証用の `check_tree(slot)`
+
 ## 6. 検証
 
 1. **タイル表**: 生成した表が、carcassonne-research の `tiles.py` から書き出した基準（`tests/data/variants_reference.json`）と一致。
@@ -220,7 +230,9 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
 7. **観測（M2）**: 対称（`docs/OBSERVATION.md`「検証」）、テスト側の独立実装（盤全体の Union-Find から地物を
    求め直し、補助の教師は「地物に置かれたミープルは得点まで残る」ことから終局の盤と手の列だけで求める）との全要素一致、
    手書きの場面、`encode_positions` と1手ずつの再生・`encode` との一致、スレッド数に依らないこと。
-8. **性能**: `pytest -m performance` と `bench/` に分ける。倍率は同じ実行内の比で出す。
+8. **木探索（M3）**: `docs/SEARCH.md` §4。自己検査は探索の不変条件の反復（多スレッドの collect/apply を含む）も回し、
+   `CCARCASSONNE_TSAN=ON` の TSan ビルドでも回す。
+9. **性能**: `pytest -m performance` と `bench/` に分ける。倍率は同じ実行内の比で出す。
 
 ## 7. 観測と方策の添字（M2）
 
@@ -247,14 +259,19 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
 
 ## 8. 木探索（M3）
 
-- 多数局ロックステップ: `collect()` が全局の木を降りて葉を集め、特徴量と合法手 ID を平らな配列で返す。
-  Python が網を1回実行し、`apply()` が事前確率と価値を返す。局ごとに別スレッド、ロックなし、決定的。
-- 「引き → 置く」の2層。引きの節点は種類で集約し、progressive widening を選べる。
+仕様の正本は `docs/SEARCH.md`。実装は `include/ccarcassonne/search.h`（ヘッダだけ）。
+
+- 多数局ロックステップ: `collect()` が探索中の全 slot の木を降りて葉を集め、観測（`encode` と同じ配列）と合法手 ID を
+  平らな配列で返す。Python が網を1回実行し、`apply()` が事前確率と価値を返す。slot ごとにスレッドへ分け、ロックなし、
+  決定的（seed が同じならスレッド数・slot の割り当てに依らず根の統計がビット一致）。
+- 「置く → 引く」の2層。辺が確率節点を兼ね、引きの子は種類で集約し、progressive widening で足す。
 - 葉は確率節点（置いた直後）で価値を評価し、再訪で引きの子を足して決定節点で方策と価値を評価する
-  （`dlcarcassonne/docs/DESIGN.md` §4）。
-- 節点と辺は添字で指す配列。辺16バイト。手をまたぐ木の再利用はしない（dlsplendor で有無の差なし）。
-- 根の統計（訪問数・Q・事前確率）、探索数、時間制限、葉の束の大きさを外から変えられる。
-- 対局基盤: seed で再現、先後入れ替え、同時局数の上限と木の置き場の使い回し。
+  （`dlcarcassonne/docs/DESIGN.md` §4）。終局は最終得点から厳密な値。
+- 節点と辺は添字で指す配列（各24バイト）。slot の置き場は `set_root` のたびに使い回す。手をまたぐ木の再利用はしない
+  （dlsplendor で有無の差なし）。
+- 根の統計（全合法手の訪問数・Q・事前確率、根の値）、探索数、葉の束の大きさを外から変えられる。時間制限は Python が
+  `collect` の合間に見る。`apply` が探索を終えた slot を返すので、探索数の違う局を混ぜて回せる。
+- 対局基盤（先後入れ替え・seed での再現）は学習側（Python）が `SearchSession` の上に作る。
 
 ## 9. 構成
 
@@ -262,7 +279,7 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
 data/tiles.json                 タイル定義
 tools/gen_tiles.py              tiles_generated.h を作る
 tools/gen_reference_traces.py   基準の棋譜を作る（carcassonne-research が要る）
-include/ccarcassonne/           ヘッダだけのコア（tiles_generated.h、engine.h、observation.h、greedy.h）
+include/ccarcassonne/           ヘッダだけのコア（tiles_generated.h、engine.h、observation.h、greedy.h、search.h）
 src/bindings.cpp                pybind11
 python/ccarcassonne/            Python パッケージ
 tests/                          pytest（tests/native/ は C++ の自己検査、tests/data/ は基準の棋譜とタイル表）
@@ -270,7 +287,8 @@ bench/                          マイクロベンチ
 ```
 
 CMake を正とし、Python の拡張は同じ CMakeLists から作る（scikit-build-core、`pyproject.toml`。pytest の設定と
-`performance` マーカーもここ）。CMake 単体（`SKBUILD` なし）では自己検査 `selfcheck` とベンチ `bench_playout` を作る。C++17、`-O3`、
+`performance` マーカーもここ）。CMake 単体（`SKBUILD` なし）では自己検査 `selfcheck` とベンチ `bench_playout`・`bench_search` を作る。
+`CCARCASSONNE_SANITIZE=ON` で ASan/UBSan、`CCARCASSONNE_TSAN=ON` で TSan の自己検査を作る。C++17、`-O3`、
 `CCARCASSONNE_NATIVE=ON` で `-march=native`（手元用）。
 
 ## 10. 性能目標（M1、1スレッド、native）
