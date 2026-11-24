@@ -1,0 +1,38 @@
+# AGENTS.md
+
+日本語で簡潔かつ丁寧に回答してください。
+
+## このリポジトリの責務
+
+- カルカソンヌ（基本72枚・2人対戦）のルールエンジン、合法手生成、局面更新、観測の符号化、木探索、C++/Python binding。
+- 学習・網・実験・モデル・棋譜データは `dlcarcassonne` の責務で、ここには置かない。
+
+## 開発の進め方（必ずこの順）
+
+1. 資料を更新する（`docs/`）。資料ファースト。矛盾や古い記述を残さない。
+2. テストを書く（TDD）。
+3. 最小実装する。
+4. 不要コードと資料の矛盾がないか最終確認する。
+
+開発中の社内向けプロジェクトなので、後方互換・データ移行は行わない。常に理想的で KISS なコードに書き換え、古い経路は消す。
+
+## 資料
+
+- `docs/RULES.md`: ルールの正本。
+- `docs/DESIGN.md`: エンジンの設計の正本（データ構造・API・検証・性能目標）。
+- `docs/ROADMAP.md`: 段階と進捗。作業の前後に更新する。
+
+## 確認コマンド
+
+```bash
+.venv/bin/pip install -e .          # 拡張をビルド
+.venv/bin/python -m pytest -q       # 通常のテスト
+.venv/bin/python -m pytest -q -m performance   # 性能の計測（通常のテストから分離）
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j && ctest --test-dir build   # C++ 単体・サニタイザ・ベンチ
+```
+
+## 禁止
+
+- `.venv/`、`build/`、`*.so`、`__pycache__/` をコミットしない。
+- 走行中のプロセスが読み込んでいる `.so` を `cp` や `pip install -e` で上書きしない（差し替えは `mv`）。
+- `include/ccarcassonne/tiles_generated.h` を手で編集しない（`tools/gen_tiles.py` で作り直す）。
