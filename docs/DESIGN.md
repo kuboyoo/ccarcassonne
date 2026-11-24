@@ -203,6 +203,14 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
   `apply(priors, values) -> 終えた slot`（int32）、根の統計 `root_moves(slot)`・`root_visits(slot)`・`root_q(slot)`・
   `root_priors(slot)`・`root_value(slot)`・`root_raw_value(slot)`・`simulations(slot)`、検証用の `check_tree(slot)`
 
+### Python binding（M4 で足したもの）
+
+仕様は `docs/SOLVER.md`「API」。
+
+- `solve(game, max_ms, threads, max_nodes=0, exact=True, prune=True, moves=None) -> dict`（終盤の読み切り。GIL 解放）、
+  `solve_batch(games, max_ms, threads, max_nodes=0, exact=True) -> dict`（局面ごとに並列）
+- 状態の定数 `PROVEN_WIN`・`PROVEN_LOSS`・`SOLVED`・`TIMEOUT`・`UNPROVEN`
+
 ## 6. 検証
 
 1. **タイル表**: 生成した表が、carcassonne-research の `tiles.py` から書き出した基準（`tests/data/variants_reference.json`）と一致。
@@ -233,6 +241,8 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
 8. **木探索（M3）**: `docs/SEARCH.md` §4。自己検査は探索の不変条件の反復（多スレッドの collect/apply を含む）も回し、
    `CCARCASSONNE_TSAN=ON` の TSan ビルドでも回す。
 9. **性能**: `pytest -m performance` と `bench/` に分ける。倍率は同じ実行内の比で出す。
+10. **終盤の読み切り（M4）**: `docs/SOLVER.md`「検証」。自己検査は乱択の終盤の読み切り（スレッド数・枝刈りの有無で
+   ビット一致、証明と厳密値の整合）も回す。
 
 ## 7. 観測と方策の添字（M2）
 
@@ -279,7 +289,7 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
 data/tiles.json                 タイル定義
 tools/gen_tiles.py              tiles_generated.h を作る
 tools/gen_reference_traces.py   基準の棋譜を作る（carcassonne-research が要る）
-include/ccarcassonne/           ヘッダだけのコア（tiles_generated.h、engine.h、observation.h、greedy.h、search.h）
+include/ccarcassonne/           ヘッダだけのコア（tiles_generated.h、engine.h、observation.h、greedy.h、search.h、solver.h）
 src/bindings.cpp                pybind11
 python/ccarcassonne/            Python パッケージ
 tests/                          pytest（tests/native/ は C++ の自己検査、tests/data/ は基準の棋譜とタイル表）
