@@ -23,6 +23,7 @@ struct SearchConfig {
   int threads = 0;  // 0 は全コア
   double c_puct = 0.25;
   double fpu_reduction = 0.2;
+  double vl_penalty = 1.0;  // virtual loss の罰: 選択の Q = Q − vl_penalty · vl / (N + vl)
   double pw_c = 1.0;
   double pw_alpha = 0.5;
   double dirichlet_total_alpha = 10.83;  // α = これ ÷ 合法手の数
@@ -39,6 +40,7 @@ struct SearchConfig {
     if (token_multiple < 1 || token_multiple > 4096) return "token_multiple は1〜4096";
     if (!(c_puct >= 0) || !std::isfinite(fpu_reduction) || !(pw_c > 0) || !(pw_alpha >= 0 && pw_alpha <= 1))
       return "c_puct・fpu_reduction・pw_c・pw_alpha が範囲外";
+    if (!(vl_penalty >= 0) || !std::isfinite(vl_penalty)) return "vl_penalty は0以上の有限値";
     if (!(dirichlet_total_alpha > 0) || !(dirichlet_epsilon >= 0 && dirichlet_epsilon <= 1))
       return "dirichlet_total_alpha は正、dirichlet_epsilon は 0〜1";
     return nullptr;
@@ -180,6 +182,7 @@ struct SearchSlot {
     return id;
   }
 
+  // PUCT（docs/SEARCH.md §2 の 1）。virtual loss は訪問数に足し、Q には vl_penalty の罰として入れる。
   int select(int node, const SearchConfig& cfg) const {
     const Node& d = nodes[node];
     const double sq = std::sqrt(static_cast<double>(d.n + d.vl));
@@ -189,7 +192,9 @@ struct SearchSlot {
     for (int i = d.first_edge, end = d.first_edge + d.n_edges; i < end; ++i) {
       const Edge& e = edges[i];
       const int ne = e.n + e.vl;
-      const double q = ne ? (-static_cast<double>(e.w) - e.vl) / ne : fpu;
+      const double q = e.n ? -static_cast<double>(e.w) / e.n - cfg.vl_penalty * e.vl / ne
+                       : e.vl ? -1.0  // 未訪問で評価待ち
+                              : fpu;
       const double u = q + cfg.c_puct * e.prior * sq / (1 + ne);
       if (u > best_u) {
         best_u = u;

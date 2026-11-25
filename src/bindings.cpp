@@ -544,15 +544,16 @@ PYBIND11_MODULE(_core, m) {
         py::arg("exact") = true, py::arg("score_diff") = true);
 
   py::class_<SearchConfig>(m, "SearchConfig")
-      .def(py::init([](int slots, int leaf_batch, int threads, double c_puct, double fpu_reduction, double pw_c,
-                       double pw_alpha, double dirichlet_total_alpha, double dirichlet_epsilon, const std::string& sym_mode,
+      .def(py::init([](int slots, int leaf_batch, int threads, double c_puct, double fpu_reduction, double vl_penalty,
+                       double pw_c, double pw_alpha, double dirichlet_total_alpha, double dirichlet_epsilon, const std::string& sym_mode,
                        int token_multiple, bool root_expand_all) {
-             return SearchConfig{slots, leaf_batch, threads, c_puct, fpu_reduction, pw_c, pw_alpha,
+             return SearchConfig{slots, leaf_batch, threads, c_puct, fpu_reduction, vl_penalty, pw_c, pw_alpha,
                                  dirichlet_total_alpha, dirichlet_epsilon, parse_sym_mode(sym_mode), token_multiple,
                                  root_expand_all};
            }),
            py::kw_only(), py::arg("slots") = 1, py::arg("leaf_batch") = 8, py::arg("threads") = 0,
-           py::arg("c_puct") = 0.25, py::arg("fpu_reduction") = 0.2, py::arg("pw_c") = 1.0, py::arg("pw_alpha") = 0.5,
+           py::arg("c_puct") = 0.25, py::arg("fpu_reduction") = 0.2, py::arg("vl_penalty") = 1.0,
+           py::arg("pw_c") = 1.0, py::arg("pw_alpha") = 0.5,
            py::arg("dirichlet_total_alpha") = 10.83, py::arg("dirichlet_epsilon") = 0.25, py::arg("sym_mode") = "search",
            py::arg("token_multiple") = 32, py::arg("root_expand_all") = false)
       .def_readwrite("slots", &SearchConfig::slots)
@@ -560,6 +561,7 @@ PYBIND11_MODULE(_core, m) {
       .def_readwrite("threads", &SearchConfig::threads)
       .def_readwrite("c_puct", &SearchConfig::c_puct)
       .def_readwrite("fpu_reduction", &SearchConfig::fpu_reduction)
+      .def_readwrite("vl_penalty", &SearchConfig::vl_penalty)
       .def_readwrite("pw_c", &SearchConfig::pw_c)
       .def_readwrite("pw_alpha", &SearchConfig::pw_alpha)
       .def_readwrite("dirichlet_total_alpha", &SearchConfig::dirichlet_total_alpha)

@@ -55,12 +55,14 @@ def r1():
 def test_config_defaults():
     c = cc.SearchConfig()
     assert (c.slots, c.leaf_batch, c.threads, c.token_multiple, c.sym_mode) == (1, 8, 0, 32, "search")
-    assert (c.c_puct, c.fpu_reduction, c.pw_c, c.pw_alpha) == (0.25, 0.2, 1.0, 0.5)
+    assert (c.c_puct, c.fpu_reduction, c.vl_penalty, c.pw_c, c.pw_alpha) == (0.25, 0.2, 1.0, 1.0, 0.5)
     assert (c.dirichlet_total_alpha, c.dirichlet_epsilon) == pytest.approx((10.83, 0.25))
     assert c.root_expand_all is False and not hasattr(c, "common_draws")
     c = cc.SearchConfig(slots=3, leaf_batch=2)
     assert (c.slots, c.leaf_batch) == (3, 2)
-    for bad in (dict(slots=0), dict(leaf_batch=0), dict(token_multiple=0), dict(dirichlet_epsilon=1.5)):
+    assert cc.SearchConfig(vl_penalty=0.0).vl_penalty == 0.0
+    for bad in (dict(slots=0), dict(leaf_batch=0), dict(token_multiple=0), dict(dirichlet_epsilon=1.5),
+                dict(vl_penalty=-0.1), dict(vl_penalty=float("nan")), dict(vl_penalty=float("inf"))):
         with pytest.raises(ValueError):
             cc.SearchSession(cc.SearchConfig(**bad))
     for mode in ("none", "search", "leaf"):
@@ -281,6 +283,59 @@ def test_deterministic_across_threads_and_slots(expand):
     b.set_root(0, games[0], 150, True, 101)  # seed が違う
     run(b)
     assert stats_of(b, 0)[1] != a[0][1]
+
+
+# ---- virtual loss の罰 vl_penalty（docs/SEARCH.md §2 の 1） ----------------------------------------------
+
+
+def test_vl_penalty_has_no_effect_with_leaf_batch_1():
+    g = midgame(5)
+    a = stats_of(search(g, 300, leaf_batch=1, noise=True), 0)
+    for p in (0.0, 0.25, 3.0):
+        assert stats_of(search(g, 300, leaf_batch=1, noise=True, vl_penalty=p), 0) == a
+
+
+@pytest.mark.parametrize("penalty", [0.0, 0.25])
+def test_vl_penalty_keeps_invariants_and_determinism(penalty):
+    games = [midgame(60 + i) for i in range(4)]
+
+    def go():
+        s = cc.SearchSession(cc.SearchConfig(slots=4, threads=2, leaf_batch=8, vl_penalty=penalty))
+        for i, g in enumerate(games):
+            s.set_root(i, g, 300, True, 7 + i)
+        run(s, check=True, slots=range(4))  # check_tree: 訪問数 = 子の訪問数の合計 + 1、virtual loss が残らない
+        for i in range(4):
+            assert s.simulations(i) == 300 and s.root_visits(i).sum() == 300
+        return [stats_of(s, i) for i in range(4)]
+
+    a = go()
+    assert go() == a
+    s = cc.SearchSession(cc.SearchConfig(slots=4, threads=2, leaf_batch=8))
+    for i, g in enumerate(games):
+        s.set_root(i, g, 300, True, 7 + i)
+    run(s)
+    assert [stats_of(s, i) for i in range(4)] != a  # 罰の大きさで木が変わる
+
+
+def top_share(penalty, games, sims=200, leaf_batch=8):
+    """根の全展開のあとの探索のうち、最多訪問の手に配られた割合（局面の平均）。"""
+    s = cc.SearchSession(cc.SearchConfig(slots=len(games), leaf_batch=leaf_batch, vl_penalty=penalty,
+                                         root_expand_all=True))
+    for i, g in enumerate(games):
+        s.set_root(i, g, sims, False, i)
+    run(s)
+    shares = []
+    for i, g in enumerate(games):
+        v = s.root_visits(i)
+        shares.append((v.max() - 1) / (v.sum() - len(v)))
+    return float(np.mean(shares))
+
+
+def test_small_vl_penalty_concentrates_visits():
+    """罰が小さいほど最多の手へ訪問が集まる（以前の形の「collect 1回につき1回」の張り付きが解ける向き）。"""
+    games = [midgame(80 + i, plies=8 + 2 * i) for i in range(16)]
+    hi, lo = top_share(1.0, games), top_share(0.0, games)
+    assert lo >= hi + 0.15, (lo, hi)  # 実測 1.0 で 0.226、0 で 0.525（leaf_batch 1 は 0.566）
 
 
 def test_sym_mode_does_not_change_search():

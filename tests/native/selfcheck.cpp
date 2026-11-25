@@ -221,6 +221,7 @@ static void check_search(int rounds, Rng& rng) {
   cfg.leaf_batch = 1 + static_cast<int>(rng.below(24));
   cfg.sym_mode = static_cast<SymMode>(rng.below(3));
   cfg.root_expand_all = rng.below(2);
+  cfg.vl_penalty = 0.5 * static_cast<double>(rng.below(3));  // 0・0.5・1
   SearchConfig one = cfg;
   one.threads = 1;
   SearchSession a(cfg), b(one);
