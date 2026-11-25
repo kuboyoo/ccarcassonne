@@ -222,6 +222,7 @@ static void check_search(int rounds, Rng& rng) {
   cfg.sym_mode = static_cast<SymMode>(rng.below(3));
   cfg.root_expand_all = rng.below(2);
   cfg.vl_penalty = 0.5 * static_cast<double>(rng.below(3));  // 0・0.5・1
+  cfg.chance_backup = static_cast<ChanceBackup>(rng.below(2));
   SearchConfig one = cfg;
   one.threads = 1;
   SearchSession a(cfg), b(one);
@@ -241,7 +242,7 @@ static void check_search(int rounds, Rng& rng) {
     CHECK(fa == fb);
     CHECK(ba.legal_ids == bb.legal_ids && ba.tokens == bb.tokens && ba.slot_of == bb.slot_of);
     for (int i = 0; i < cfg.slots; ++i) {
-      const std::string err = a.slot(i).check();
+      const std::string err = a.slot(i).check(cfg.chance_backup);
       if (!err.empty()) std::fprintf(stderr, "search: %s\n", err.c_str());
       CHECK(err.empty());
     }
@@ -343,6 +344,76 @@ static void check_draw_distribution() {
   CHECK(chi2 < (k - 1) + 6 * std::sqrt(2.0 * (k - 1)));
 }
 
+// ChanceBackup::PROB の式（docs/SEARCH.md §2 の 4・§4）: 木を根から局面を作り直しながらたどり、v0_e・v_D を決まった評価器で
+// 求め直して、全部の辺と決定節点が式を満たすことを確かめる。
+static double g_prob_err = 0;
+static void check_prob_node(const SearchSlot& t, int id, const State& s) {
+  const Node& d = t.nodes[id];
+  if (!d.n) return;
+  double sum = fixed_value(s);  // v_D + Σ_e N_e · q_e^D
+  long visits = 1;
+  for (int k = 0; k < d.n_edges; ++k) {
+    const Edge& e = t.edges[d.first_edge + k];
+    if (!e.n) continue;
+    State after = s;
+    apply(after, e.move);
+    double q;  // 辺の値（置いた直後の手番から見た値）
+    if (after.phase == OVER) {
+      CHECK(e.flags & EDGE_TERMINAL);
+      q = search_detail::terminal_value(after);
+    } else {
+      CHECK(std::fabs(unpack_v0(e.v0) - fixed_value(after)) <= 0.6f / V0_SCALE);
+      uint8_t types[NUM_TYPES], weights[NUM_TYPES];
+      const int m = chance_outcomes(after, types, weights);
+      int total = 0;
+      for (int i = 0; i < m; ++i) total += weights[i];
+      double ps = 0, vs = 0;
+      for (int c = e.child; c >= 0; c = t.nodes[c].sibling) {
+        const Node& x = t.nodes[c];
+        CHECK(x.total == total && x.weight == after.remaining[x.type]);
+        if (!x.n) continue;
+        State child = after;
+        draw(child, x.type);
+        check_prob_node(t, c, child);
+        ps += static_cast<double>(x.weight) / total;
+        vs += static_cast<double>(x.weight) / total * x.w / x.n;
+      }
+      q = vs + (1 - ps) * unpack_v0(e.v0);
+    }
+    g_prob_err = std::max(g_prob_err, std::fabs(e.w / e.n - q));
+    sum -= e.n * q;
+    visits += e.n;
+  }
+  CHECK(visits == d.n);
+  g_prob_err = std::max(g_prob_err, std::fabs(d.w / d.n - sum / visits));
+}
+
+static void check_prob_backup() {
+  Rng rng(11);
+  for (int r = 0; r < 12; ++r) {
+    SearchConfig cfg;
+    cfg.slots = 4;
+    cfg.threads = 1;
+    cfg.leaf_batch = 1 + static_cast<int>(rng.below(16));
+    cfg.root_expand_all = rng.below(2);
+    cfg.chance_backup = ChanceBackup::PROB;
+    SearchSession session(cfg);
+    std::vector<State> roots;
+    for (int i = 0; i < cfg.slots; ++i) {
+      roots.push_back(r % 2 ? random_root(rng) : midgame_root(rng.next()));
+      session.set_root(i, roots[i], 50 + static_cast<int>(rng.below(1500)), rng.below(2), rng.next());
+    }
+    LeafBatch batch;
+    while (!session.all_done()) batch.step(session);
+    for (int i = 0; i < cfg.slots; ++i) {
+      CHECK(session.slot(i).check(ChanceBackup::PROB).empty());
+      check_prob_node(session.slot(i), 0, roots[i]);
+    }
+  }
+  std::printf("prob backup: max error %.2e\n", g_prob_err);
+  CHECK(g_prob_err <= 1e-4);
+}
+
 static void check_common_draws() {
   const double agree = child_agreement();
   std::printf("common draws: child agreement %.3f\n", agree);
@@ -392,6 +463,7 @@ int main(int argc, char** argv) {
   Rng rng(20261124);
   long moves = 0;
   check_common_draws();
+  check_prob_backup();
   for (g_game = 0; g_game < games; ++g_game) {
     State s, logged;
     init(s);

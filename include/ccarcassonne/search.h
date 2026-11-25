@@ -17,6 +17,9 @@ namespace ccarcassonne {
 // 葉の対称（docs/SEARCH.md §2）: NONE は常に 0、SEARCH は set_root ごとに1つ乱択して全部の葉に、LEAF は葉ごとに乱択。
 enum class SymMode : uint8_t { NONE = 0, SEARCH = 1, LEAF = 2 };
 
+// 確率節点（辺）の値（docs/SEARCH.md §2 の 4）: VISITS は訪問数での平均、PROB は引く確率で重み付け。
+enum class ChanceBackup : uint8_t { VISITS = 0, PROB = 1 };
+
 struct SearchConfig {
   int slots = 1;
   int leaf_batch = 8;
@@ -31,6 +34,7 @@ struct SearchConfig {
   SymMode sym_mode = SymMode::SEARCH;
   int token_multiple = 32;
   bool root_expand_all = false;  // 根の評価の直後に根の全合法手を1回ずつ訪れる
+  ChanceBackup chance_backup = ChanceBackup::VISITS;
 
   // 不正なら理由を返す。
   const char* invalid() const {
@@ -47,16 +51,17 @@ struct SearchConfig {
   }
 };
 
-// 辺（手。置いた直後の局面＝確率節点を兼ねる）。W は置いた直後の手番（置いた側の相手）から見た値の合計。
+// 辺（手。置いた直後の局面＝確率節点を兼ねる）。W は置いた直後の手番（置いた側の相手）から見た「値 × 訪問数」。
 struct Edge {
-  uint32_t move;
+  uint32_t move : 22;
+  uint32_t n_children : 5;
+  uint32_t flags : 2;  // EDGE_PENDING・EDGE_TERMINAL
   float prior;
   float w;
   int32_t n;
   int32_t child;  // 最初の子の決定節点（-1 はなし）
   uint16_t vl;    // virtual loss
-  uint8_t n_children;
-  uint8_t flags;  // EDGE_PENDING・EDGE_TERMINAL
+  int16_t v0;     // 最初の評価 × V0_SCALE（ChanceBackup::PROB だけが使う）
 };
 
 // 決定節点（タイルを持っている）。W はこの節点の手番から見た値の合計。
@@ -69,11 +74,16 @@ struct Node {
   uint16_t vl;
   uint8_t type;     // 引いた種類
   uint8_t pending;  // 評価待ち
+  uint8_t weight, total;  // 引く確率 = weight / total（子を作るときの chance_outcomes。根は 0/0）
 };
 
 static_assert(sizeof(Edge) == 24 && sizeof(Node) == 24, "辺と節点は24バイト");
 
 constexpr uint8_t EDGE_PENDING = 1, EDGE_TERMINAL = 2;
+constexpr float V0_SCALE = 32767.0f;
+
+inline int16_t pack_v0(float v) { return static_cast<int16_t>(std::lrint(v * V0_SCALE)); }
+inline float unpack_v0(int16_t v) { return v / V0_SCALE; }
 
 namespace search_detail {
 
@@ -166,20 +176,33 @@ struct SearchSlot {
     raw_value = 0;
     searching = true;
     noise = with_noise;
-    add_node(root, 0);
+    add_node(root, 0, 0, 0);
   }
 
   bool root_evaluated() const { return !nodes.empty() && nodes[0].n > 0; }
 
   // 決定節点を足し、合法手の辺を作る（事前確率は apply で入れる）。評価待ちにする。
-  int add_node(const State& s, int type) {
+  int add_node(const State& s, int type, int weight, int total) {
     uint32_t moves[MAX_MOVES];
     const int n = gen_moves(s, moves);
     const int id = static_cast<int>(nodes.size());
     nodes.push_back(Node{static_cast<int32_t>(edges.size()), 0, 0.0f, -1, static_cast<uint16_t>(n), 0,
-                         static_cast<uint8_t>(type), 1});
-    for (int i = 0; i < n; ++i) edges.push_back(Edge{moves[i], 0.0f, 0.0f, 0, -1, 0, 0, 0});
+                         static_cast<uint8_t>(type), 1, static_cast<uint8_t>(weight), static_cast<uint8_t>(total)});
+    for (int i = 0; i < n; ++i) edges.push_back(Edge{moves[i], 0, 0, 0.0f, 0.0f, 0, -1, 0, 0});
     return id;
+  }
+
+  // ChanceBackup::PROB の辺の値 q_e = Σ_c P_c · V_c + (1 − Σ_c P_c) · v0_e（評価済みの子だけ。docs/SEARCH.md §2 の 4）。
+  double prob_value(const Edge& e) const {
+    double ps = 0, vs = 0;
+    for (int c = e.child; c >= 0; c = nodes[c].sibling) {
+      const Node& d = nodes[c];
+      if (!d.n) continue;
+      const double p = static_cast<double>(d.weight) / d.total;
+      ps += p;
+      vs += p * d.w / d.n;
+    }
+    return vs + (1.0 - ps) * unpack_v0(e.v0);
   }
 
   // PUCT（docs/SEARCH.md §2 の 1）。virtual loss は訪問数に足し、Q には vl_penalty の罰として入れる。
@@ -204,21 +227,29 @@ struct SearchSlot {
     return best;
   }
 
-  // 経路 path[begin, end) に値 v（末尾の手番から見た値）を戻す。辺から親の節点へ上がるときに符号を反転する。
-  void backup(size_t begin, size_t end, float v, bool remove_vl) {
-    float sign = 1.0f;
+  // 経路 path[begin, end) に値 v（末尾の手番から見た値）を戻す（docs/SEARCH.md §2 の 4）。delta は次の段の W に足す値で、
+  // 辺から親の節点へ上がるときに符号を反転する。PROB の辺は2回目の訪問から W = N · q_e を計算し直し、その差を親へ渡す。
+  void backup(size_t begin, size_t end, float v, bool remove_vl, ChanceBackup mode) {
+    float delta = v;
     for (size_t k = end; k-- > begin;) {
       const int32_t st = path[k];
       if (st & 1) {
         Edge& e = edges[st >> 1];
         e.n += 1;
-        e.w += sign * v;
+        if (mode == ChanceBackup::PROB && e.n == 1) e.v0 = pack_v0(v);  // 最初の評価（葉はこの辺）
+        if (mode == ChanceBackup::PROB && e.n > 1) {
+          const float w = static_cast<float>(e.n * prob_value(e));
+          delta = w - e.w;
+          e.w = w;
+        } else {
+          e.w += delta;
+        }
         e.vl -= remove_vl;
-        sign = -sign;
+        delta = -delta;
       } else {
         Node& d = nodes[st >> 1];
         d.n += 1;
-        d.w += sign * v;
+        d.w += delta;
         d.vl -= remove_vl;
       }
     }
@@ -253,7 +284,7 @@ struct SearchSlot {
       ++started;
       if (s.phase == OVER) {
         edges[e].flags |= EDGE_TERMINAL;
-        backup(begin, path.size(), terminal_value(s), false);
+        backup(begin, path.size(), terminal_value(s), false, cfg.chance_backup);
         path.resize(begin);
         ++done;
       } else {
@@ -289,7 +320,7 @@ struct SearchSlot {
         apply(s, edges[e].move);
         if (s.phase == OVER) {
           edges[e].flags |= EDGE_TERMINAL;
-          backup(begin, path.size(), terminal_value(s), false);
+          backup(begin, path.size(), terminal_value(s), false, cfg.chance_backup);
           path.resize(begin);
           ++started;
           ++done;
@@ -319,9 +350,9 @@ struct SearchSlot {
         while (c >= 0 && nodes[c].type != type) c = nodes[c].sibling;
         if (c < 0) {
           const int limit = static_cast<int>(std::ceil(cfg.pw_c * std::pow(static_cast<double>(edges[e].n), cfg.pw_alpha)));
-          if (edges[e].n_children < limit) {
+          if (static_cast<int>(edges[e].n_children) < limit) {
             draw(s, type);
-            c = add_node(s, type);
+            c = add_node(s, type, weights[t], total);
             nodes[c].sibling = edges[e].child;
             edges[e].child = c;
             ++edges[e].n_children;
@@ -358,7 +389,7 @@ struct SearchSlot {
   void apply_leaf(int i, const float* priors, float value, const SearchConfig& cfg) {
     const Leaf& leaf = leaves[i];
     if (leaf.target & 1) {
-      edges[leaf.target >> 1].flags &= static_cast<uint8_t>(~EDGE_PENDING);
+      edges[leaf.target >> 1].flags &= ~EDGE_PENDING;
     } else {
       const int id = leaf.target >> 1;
       Node& d = nodes[id];
@@ -381,11 +412,11 @@ struct SearchSlot {
       }
     }
     if (leaf.target & 1) ++done;
-    backup(leaf.path_begin, leaf.path_begin + leaf.path_len, value, true);
+    backup(leaf.path_begin, leaf.path_begin + leaf.path_len, value, true, cfg.chance_backup);
   }
 
   // 検証用: 不変条件（docs/SEARCH.md §4）。崩れていれば理由を返す。
-  std::string check() const {
+  std::string check(ChanceBackup mode) const {
     if (!searching && nodes.empty()) return {};
     if (!leaves.empty()) return "評価待ちの葉がある";
     for (size_t i = 0; i < nodes.size(); ++i) {
@@ -396,6 +427,9 @@ struct SearchSlot {
       for (int k = 0; k < d.n_edges; ++k) sum += edges[d.first_edge + k].n;
       if (d.n > 0 && d.n != sum + 1) return "節点の訪問数 != 辺の訪問数の合計 + 1";
       if (d.n == 0 && (i != 0 || sum)) return "評価されていない節点";
+      double own = d.w;  // W_D − Σ_e W_D の辺の分 = v_D（両方式とも）
+      for (int k = 0; k < d.n_edges; ++k) own += edges[d.first_edge + k].w;
+      if (d.n > 0 && !(std::fabs(own) <= 1 + 1e-4 * d.n)) return "節点の W − 辺の W の合計が [-1, 1] の外";
     }
     for (const Edge& e : edges) {
       if (e.vl || (e.flags & EDGE_PENDING)) return "辺に virtual loss か評価待ちが残っている";
@@ -409,6 +443,8 @@ struct SearchSlot {
       } else if (e.n > 0 && e.n != sum + 1) {
         return "辺の訪問数 != 子の訪問数の合計 + 1";
       }
+      if (mode == ChanceBackup::PROB && e.n > 0 && !(std::fabs(e.w / e.n - prob_value(e)) <= 1e-4))
+        return "辺の値が確率の重み付けの式に合わない";
     }
     if (root_evaluated()) {
       int64_t sum = 0;
@@ -426,6 +462,7 @@ class SearchSession {
   explicit SearchSession(const SearchConfig& cfg) : cfg_(cfg), slots_(cfg.slots), leaf_begin_(cfg.slots + 1, 0) {}
 
   int num_slots() const { return static_cast<int>(slots_.size()); }
+  const SearchConfig& config() const { return cfg_; }
   const SearchSlot& slot(int i) const { return slots_[i]; }
 
   void set_root(int slot, const State& s, int simulations, bool noise, uint64_t seed) {

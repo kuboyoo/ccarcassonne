@@ -9,6 +9,13 @@
 
 namespace ccarcassonne {
 
+// 局面 s の価値（s の手番から見た値）。LeafBatch::evaluate と同じ式（観測の globals の 55・56 と同じ値から）。
+inline float fixed_value(const State& s) {
+  int proj[2];
+  projected_scores(s, proj);
+  return static_cast<float>(std::tanh((detail::clip8(proj[s.player]) - detail::clip8(proj[s.player ^ 1])) / 10.0));
+}
+
 struct LeafBatch {
   int B = 0, T = 0;
   std::vector<uint8_t> tokens, globals, phase, sym;

@@ -71,6 +71,13 @@ def test_config_defaults():
         cc.SearchConfig(sym_mode="random")
     with pytest.raises(ValueError):
         c.sym_mode = "Leaf"
+    assert cc.SearchConfig().chance_backup == "visits"
+    for mode in ("visits", "prob"):
+        assert cc.SearchConfig(chance_backup=mode).chance_backup == mode
+    with pytest.raises(ValueError):
+        cc.SearchConfig(chance_backup="probability")
+    with pytest.raises(ValueError):
+        c.chance_backup = "Prob"
 
 
 def test_first_collect_is_root_and_matches_encode():
@@ -548,6 +555,106 @@ def test_root_expand_all_mixed_slots():
         n = len(g.legal_moves())
         assert s.simulations(i) == max(budgets[i], n) == s.root_visits(i).sum()
         assert s.root_visits(i).min() >= 1
+
+
+# ---- 確率節点の逆戻し chance_backup（docs/SEARCH.md §2 の 4） ----------------------------------------
+
+
+def value_of(g):
+    """決まった評価器の価値（g の手番から見た値）。"""
+    p = g.projected_scores()
+    return float(np.float32(np.tanh((p[g.player] - p[1 - g.player]) / 10)))
+
+
+@pytest.mark.parametrize("leaf_batch", [1, 8])
+def test_prob_backup_invariants_and_determinism(leaf_batch):
+    games = [midgame(70 + i) for i in range(4)]
+
+    def go(mode):
+        s = cc.SearchSession(cc.SearchConfig(slots=4, threads=2, leaf_batch=leaf_batch, chance_backup=mode))
+        for i, g in enumerate(games):
+            s.set_root(i, g, 300, True, 3 + i)
+        run(s, check=True, slots=range(4))  # check_tree: 不変条件と辺の式
+        for i in range(4):
+            st = root_stats(s, i)
+            assert st["sims"] == 300 == st["visits"].sum()
+            assert np.all(np.isfinite(st["q"])) and np.all(np.abs(st["q"]) <= 1)
+            assert np.isfinite(st["value"]) and abs(st["value"]) <= 1
+        return [stats_of(s, i) for i in range(4)]
+
+    a = go("prob")
+    assert go("prob") == a
+    assert go("visits") != a
+
+
+@pytest.mark.parametrize("mode", ["visits", "prob"])
+def test_root_value_is_visit_average_of_edge_values(mode):
+    """根の値 = (根の評価 + Σ N_e · Q_e) / (1 + Σ N_e)。両方式とも決定節点は訪問数での平均。"""
+    s = search(midgame(9), 400, chance_backup=mode)
+    st = root_stats(s, 0)
+    expect = (st["raw"] + np.dot(st["visits"], st["q"].astype(np.float64))) / (1 + st["visits"].sum())
+    assert st["value"] == pytest.approx(expect, abs=1e-4)
+
+
+def test_prob_backup_hand_computed(r1):
+    """山札の残り1枚（引く種類が1つで P = 1）: 根の全展開＋1探索で、2回訪れた辺の Q は子の評価そのもの。"""
+    for g, _ in r1:
+        n = len(g.legal_moves())
+        q = {}
+        for mode in ("visits", "prob"):
+            s = search(g, n + 1, leaf_batch=1, root_expand_all=True, chance_backup=mode)
+            st = root_stats(s, 0)
+            (k,), = np.nonzero(st["visits"] == 2)
+            assert np.all(np.delete(st["visits"], k) == 1)
+            q[mode] = float(st["q"][k])
+            after = g.copy()
+            after.apply(int(st["moves"][k]))
+            (t,), _ = after.chance_outcomes()
+            child = after.copy()
+            child.draw(int(t))
+            v0, vc = value_of(after), value_of(child)
+            # 他の辺は最初の評価だけ
+            for j, m in enumerate(st["moves"].tolist()):
+                if j != k:
+                    c = g.copy()
+                    c.apply(m)
+                    assert st["q"][j] == pytest.approx(-value_of(c), abs=1e-4)
+        assert q["prob"] == pytest.approx(-vc, abs=1e-5)
+        assert q["visits"] == pytest.approx(-(v0 + vc) / 2, abs=1e-5)
+
+
+def test_prob_backup_closer_to_exact_endgame_value():
+    """山札の残り2枚: 根の値の厳密値（期待値つき最大最小）からの誤差が "visits" 以下（12局面 × 3 seed の平均）。"""
+    positions = endgame_positions(2, 12, seed=102, max_moves=14)
+    err = {}
+    for mode in ("visits", "prob"):
+        err[mode] = []
+        for seed in range(3):
+            s = cc.SearchSession(cc.SearchConfig(slots=len(positions), c_puct=1.5, root_expand_all=True,
+                                                 chance_backup=mode))
+            for i, (g, _) in enumerate(positions):
+                s.set_root(i, g, 1000, False, 10 * seed + i)
+            run(s)
+            err[mode] += [abs(s.root_value(i) - max(v.values())) for i, (_, v) in enumerate(positions)]
+    # 実測 visits 0.0862・prob 0.0745（差 −0.0117 ± 0.0026）
+    assert np.mean(err["prob"]) <= np.mean(err["visits"]) - 0.005, err
+
+
+def test_prob_backup_agrees_across_seeds():
+    """中盤40局面: seed を変えたときに同じ手（最多訪問）を選ぶ割合が "visits" より高い（3 seed の組の平均）。"""
+    games = [midgame(200 + i, plies=10 + i) for i in range(40)]
+    agree = {}
+    for mode in ("visits", "prob"):
+        picks = []
+        for seed in (1, 2, 3):
+            s = cc.SearchSession(cc.SearchConfig(slots=len(games), root_expand_all=True, chance_backup=mode))
+            for i, g in enumerate(games):
+                s.set_root(i, g, 200, False, 1000 * seed + i)
+            run(s)
+            picks.append([best_move(s, i) for i in range(len(games))])
+        p = np.array(picks)
+        agree[mode] = np.mean([(p[a] == p[b]).mean() for a, b in ((0, 1), (0, 2), (1, 2))])
+    assert agree["prob"] >= agree["visits"] + 0.05, agree  # 実測 visits 0.767・prob 0.883
 
 
 # ---- 根の選択・葉の束の大きさ・強さ --------------------------------------------------------------
