@@ -207,6 +207,18 @@ while not session.all_done():
 
 検証用に `check_tree(slot)` を持つ（§4 の不変条件を確かめ、崩れていれば `RuntimeError`）。
 
+### 木の統計（診断用、slot ごと、numpy）
+
+`tree_stats(slot) -> dict` は、高い探索数で探索が何をどこまで読んでいるかを切り分けるための診断。**探索の動作は変えない**
+（探索中の構造体や処理に数を足さず、呼ばれたときに木をたどって数える）。探索を終えた後、次の `set_root` の前に呼ぶ。
+探索の途中に呼んだときは根の統計と同じくその時点の木を数え、根を評価する前はすべて空。
+
+- `root_children`（int32、根の合法手の数）: 根の各辺（`root_moves` と同じ順）が持つ子（引いた種類ごとの決定節点）の数。
+- `root_child_max`（int32、同上）: その辺の子のうち訪問数が最大の子の訪問数（子がなければ 0）。
+- 深さごとの配列（int64、長さ D = 木の最大の深さ + 1。深さ d は根からその決定節点までに通った引きの数で、根は 0）:
+  `depth_nodes`（深さ d の決定節点の数）、`depth_edges`（その辺のうち訪問済み N ≥ 1 の数）、`depth_visits`（その辺の
+  訪問数 N の合計）、`depth_children`（その辺が持つ子の数の合計。＝ `depth_nodes[d+1]`、最後の深さは 0）。
+
 ## 4. 検証
 
 テスト用の決まった評価器（`tests/search_helpers.py`）: 一様な事前確率、価値は両方の相とも観測の `my_projected − opp_projected`
@@ -243,6 +255,9 @@ while not session.all_done():
   `vl_penalty` 0・0.5・1 を混ぜる。
 - 探索の強さ: 決まった評価器＋探索が、一様な乱択の相手に明確に勝ち越す。貪欲法（meeple_cost=0）に対しては下の
   「決まった評価器の強さ」のとおり、この評価器の範囲では明確に勝ち越さない（実装の誤りでないことは確かめた）。
+- 木の統計 `tree_stats`: 根の子の数の合計 = `depth_nodes[1]`、`depth_children[d]` = `depth_nodes[d+1]`、`depth_nodes[0]` = 1、
+  `depth_visits[0]` = 根の訪問数の合計。終局でない根の辺の子の数は `ceil(pw_c · N^pw_alpha)` 以下で、置ける種類の数以下。
+  呼んでもその後の根の統計が変わらない。探索数を増やすと最大の深さが減らない。
 - サニタイザ（ASan/UBSan、TSan）で多数局・多スレッドの反復を回す（`tests/native/selfcheck.cpp`）。
 - メモリ: 多数局を続けて打っても RSS が増え続けない。
 

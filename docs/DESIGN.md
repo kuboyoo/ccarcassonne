@@ -201,7 +201,8 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
   dirichlet_epsilon, sym_mode, token_multiple, root_expand_all)`（キーワード引数、既定値は `docs/SEARCH.md` §3）
 - `SearchSession(config)`: `set_root(slot, game, simulations, noise, seed)`、`all_done()`、`collect() -> dict`、
   `apply(priors, values) -> 終えた slot`（int32）、根の統計 `root_moves(slot)`・`root_visits(slot)`・`root_q(slot)`・
-  `root_priors(slot)`・`root_value(slot)`・`root_raw_value(slot)`・`simulations(slot)`、検証用の `check_tree(slot)`
+  `root_priors(slot)`・`root_value(slot)`・`root_raw_value(slot)`・`simulations(slot)`、検証用の `check_tree(slot)`、
+  診断用の木の統計 `tree_stats(slot) -> dict`（探索の動作は変えない）
 
 ### Python binding（M4 で足したもの）
 

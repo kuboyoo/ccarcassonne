@@ -424,6 +424,72 @@ def test_dirichlet_noise():
     assert d_flat < d_on
 
 
+# ---- 木の統計（診断用） ---------------------------------------------------------------------------
+
+
+TREE_KEYS = ("root_children", "root_child_max", "depth_nodes", "depth_edges", "depth_visits", "depth_children")
+
+
+def test_tree_stats_before_root_evaluation_is_empty():
+    s = cc.SearchSession(cc.SearchConfig())
+    s.set_root(0, midgame(3), 50, False, 1)
+    t = s.tree_stats(0)
+    assert set(t) == set(TREE_KEYS) and all(len(t[k]) == 0 for k in TREE_KEYS)
+
+
+@pytest.mark.parametrize("expand", [False, True])
+def test_tree_stats_consistency(expand):
+    g = midgame(4)
+    cfg = cc.SearchConfig(root_expand_all=expand)
+    s = search(g, 600, root_expand_all=expand)
+    t = s.tree_stats(0)
+    assert t["root_children"].dtype == t["root_child_max"].dtype == np.int32
+    assert all(t[k].dtype == np.int64 for k in TREE_KEYS[2:])
+    visits = s.root_visits(0)
+    assert len(t["root_children"]) == len(t["root_child_max"]) == len(visits)
+    D = len(t["depth_nodes"])
+    assert D >= 3 and all(len(t[k]) == D for k in TREE_KEYS[2:])
+    assert t["depth_nodes"][0] == 1 and np.all(t["depth_nodes"] >= 1)
+    assert t["root_children"].sum() == t["depth_nodes"][1]
+    np.testing.assert_array_equal(t["depth_children"][:-1], t["depth_nodes"][1:])
+    assert t["depth_children"][-1] == 0
+    assert t["depth_visits"][0] == visits.sum() == 600
+    assert t["depth_edges"][0] == np.count_nonzero(visits)
+    assert np.all(t["depth_edges"] <= t["depth_visits"])
+    # 子の数は progressive widening の上限と置ける種類の数以下。最多の子の訪問数は辺の訪問数より少ない
+    for m, n, c, cmax in zip(s.root_moves(0).tolist(), visits.tolist(), t["root_children"].tolist(),
+                             t["root_child_max"].tolist()):
+        after = g.copy()
+        after.apply_trusted(m)
+        if after.phase == cc.OVER:
+            assert c == 0 == cmax
+            continue
+        types, _ = after.chance_outcomes()
+        assert c <= min(np.ceil(cfg.pw_c * n**cfg.pw_alpha), len(types))
+        assert (c == 0) == (cmax == 0) and cmax <= max(n - 1, 0)
+
+
+def test_tree_stats_does_not_change_search():
+    g = midgame(5)
+    plain = search(g, 300)
+    s = cc.SearchSession(cc.SearchConfig())
+    s.set_root(0, g, 300, False, 1)
+    while not s.all_done():
+        s.apply(*fixed_eval(s.collect()))
+        s.tree_stats(0)
+    for k, v in root_stats(plain, 0).items():
+        np.testing.assert_array_equal(v, root_stats(s, 0)[k])
+    for k in TREE_KEYS:
+        np.testing.assert_array_equal(plain.tree_stats(0)[k], s.tree_stats(0)[k])
+
+
+@pytest.mark.parametrize("seed", [6, 8])
+def test_tree_depth_grows_with_simulations(seed):
+    g = midgame(seed)
+    depths = [len(search(g, n, root_expand_all=True).tree_stats(0)["depth_nodes"]) for n in (100, 400, 1600)]
+    assert depths == sorted(depths) and depths[-1] > depths[0]
+
+
 # ---- 根の全展開 --------------------------------------------------------------------------------
 
 

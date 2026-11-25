@@ -490,6 +490,47 @@ struct PySearchSession {
     for (int k = 0; k < n; ++k) a.mutable_data()[k] = f(e[k]);
     return a;
   }
+
+  // 診断用の木の統計（docs/SEARCH.md §3「木の統計」）。呼ばれたときに木をたどって数える。探索の動作は変えない。
+  py::dict tree_stats(int slot) const {
+    const SearchSlot& r = root(slot);
+    auto [root_e, n_root] = root_edges(slot);
+    Arr<int32_t> children(n_root), child_max(n_root);
+    for (int k = 0; k < n_root; ++k) {
+      int32_t best = 0;
+      for (int c = root_e[k].child; c >= 0; c = r.nodes[c].sibling) best = std::max(best, r.nodes[c].n);
+      children.mutable_data()[k] = root_e[k].n_children;
+      child_max.mutable_data()[k] = best;
+    }
+    // 子は親より後に作られるので、添字の順に1回たどれば深さが決まる。
+    std::vector<int> depth(n_root ? r.nodes.size() : 0, 0);
+    std::vector<std::array<int64_t, 4>> per;  // 節点・訪問済みの辺・訪問数・子の数
+    for (size_t i = 0; i < depth.size(); ++i) {
+      const Node& d = r.nodes[i];
+      if (depth[i] >= static_cast<int>(per.size())) per.resize(depth[i] + 1, {0, 0, 0, 0});
+      auto& a = per[depth[i]];
+      ++a[0];
+      for (int k = d.first_edge; k < d.first_edge + d.n_edges; ++k) {
+        const Edge& e = r.edges[k];
+        a[1] += e.n > 0;
+        a[2] += e.n;
+        a[3] += e.n_children;
+        for (int c = e.child; c >= 0; c = r.nodes[c].sibling) depth[c] = depth[i] + 1;
+      }
+    }
+    const py::ssize_t D = static_cast<py::ssize_t>(per.size());
+    Arr<int64_t> cols[4] = {Arr<int64_t>(D), Arr<int64_t>(D), Arr<int64_t>(D), Arr<int64_t>(D)};
+    for (py::ssize_t d = 0; d < D; ++d)
+      for (int j = 0; j < 4; ++j) cols[j].mutable_data()[d] = per[d][j];
+    py::dict out;
+    out["root_children"] = children;
+    out["root_child_max"] = child_max;
+    out["depth_nodes"] = cols[0];
+    out["depth_edges"] = cols[1];
+    out["depth_visits"] = cols[2];
+    out["depth_children"] = cols[3];
+    return out;
+  }
 };
 
 }  // namespace
@@ -594,6 +635,7 @@ PYBIND11_MODULE(_core, m) {
       })
       .def("root_raw_value", [](const PySearchSession& p, int slot) { return p.root(slot).raw_value; })
       .def("simulations", [](const PySearchSession& p, int slot) { return p.root(slot).done; })
+      .def("tree_stats", &PySearchSession::tree_stats, py::arg("slot"))
       .def("check_tree", [](const PySearchSession& p, int slot) {
         if (p.awaiting_apply) throw std::runtime_error("collect の後は apply を先に呼ぶ");
         std::string err = p.root(slot).check();
