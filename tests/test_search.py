@@ -55,10 +55,9 @@ def r1():
 def test_config_defaults():
     c = cc.SearchConfig()
     assert (c.slots, c.leaf_batch, c.threads, c.token_multiple, c.sym_mode) == (1, 8, 0, 32, "search")
-    assert (c.c_puct, c.fpu_reduction, c.pw_c, c.pw_alpha) == (1.5, 0.2, 1.0, 0.5)
+    assert (c.c_puct, c.fpu_reduction, c.pw_c, c.pw_alpha) == (0.25, 0.2, 1.0, 0.5)
     assert (c.dirichlet_total_alpha, c.dirichlet_epsilon) == pytest.approx((10.83, 0.25))
-    assert c.root_expand_all is False and c.common_draws is True
-    assert cc.SearchConfig(common_draws=False).common_draws is False
+    assert c.root_expand_all is False and not hasattr(c, "common_draws")
     c = cc.SearchConfig(slots=3, leaf_batch=2)
     assert (c.slots, c.leaf_batch) == (3, 2)
     for bad in (dict(slots=0), dict(leaf_batch=0), dict(token_multiple=0), dict(dirichlet_epsilon=1.5)):
@@ -139,10 +138,9 @@ def test_leaves_of_both_phases():
 # ---- 根の統計と不変条件 ---------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("common", [True, False])
-def test_root_stats_and_invariants(common):
+def test_root_stats_and_invariants():
     g = midgame(3)
-    s = search(g, 300, leaf_batch=8, common_draws=common)
+    s = search(g, 300, leaf_batch=8)
     st = root_stats(s, 0)
     np.testing.assert_array_equal(st["moves"], g.legal_moves())
     n = len(st["moves"])
@@ -207,11 +205,11 @@ def test_terminal_only_search_finishes_in_collect(r0):
 def test_last_move_sign(r0):
     """最後の1手: 勝つ手の Q は +1 で訪問が集まる。各手の Q は終局の厳密な値。
 
-    一様な事前確率と FPU では、根の値が負のとき引き分けの手が未訪問の手より先に選ばれ続けるので、
-    全部の手に届くまで探索数がいる（合法手 119 で約 2000）。
+    一様な事前確率と FPU では、根の値が負のとき引き分けの手が未訪問の手より先に選ばれ続け、既定の c_puct では
+    勝つ手に届かないので、根の全展開で全部の手を1回ずつ訪れる。
     """
     for g, values in r0:
-        s = search(g, 2000)
+        s = search(g, 2000, root_expand_all=True)
         st = root_stats(s, 0)
         for m, n, q in zip(st["moves"].tolist(), st["visits"].tolist(), st["q"].tolist()):
             if n:
@@ -226,10 +224,11 @@ def test_two_ply_sign_and_convergence(r1):
     """山札の残り1枚: 相手番の節点を通る。探索数を増やすと最善手に一致し、根の値が近づく。
 
     一様な事前確率では、負けの節点の Q が −1 へ寄って未訪問の手が後回しになるので収束は遅い（10万探索で誤差 0.1 未満）。
+    相手番の節点の手まで届くよう探索の項を大きくする（既定の c_puct 0.25 では、相手の応手を見つけられない局面が残る）。
     """
     err = {}
     for sims in (300, 100000):
-        s = cc.SearchSession(cc.SearchConfig(slots=len(r1), leaf_batch=8))
+        s = cc.SearchSession(cc.SearchConfig(slots=len(r1), leaf_batch=8, c_puct=1.5))
         for i, (g, _) in enumerate(r1):
             s.set_root(i, g, sims, False, i)
         run(s)
@@ -263,13 +262,12 @@ def stats_of(session, slot):
             float(st["value"]), float(st["raw"]), st["sims"]]
 
 
-@pytest.mark.parametrize("expand,common", [(False, True), (True, True), (False, False), (True, False)])
-def test_deterministic_across_threads_and_slots(expand, common):
+@pytest.mark.parametrize("expand", [False, True])
+def test_deterministic_across_threads_and_slots(expand):
     games = [midgame(20 + i) for i in range(6)]
 
     def go(slots, order, threads):
-        s = cc.SearchSession(cc.SearchConfig(slots=slots, threads=threads, leaf_batch=8, root_expand_all=expand,
-                                             common_draws=common))
+        s = cc.SearchSession(cc.SearchConfig(slots=slots, threads=threads, leaf_batch=8, root_expand_all=expand))
         for i, slot in enumerate(order):
             s.set_root(slot, games[i], 150 + 10 * i, True, 100 + i)
         run(s)
@@ -279,19 +277,10 @@ def test_deterministic_across_threads_and_slots(expand, common):
     assert go(6, list(range(6)), 4) == a
     assert go(9, [8, 0, 5, 2, 7, 3], 3) == a
     assert go(6, list(range(6)), 1) == a  # 同じ seed の2回目
-    b = cc.SearchSession(cc.SearchConfig(slots=1, root_expand_all=expand, common_draws=common))
+    b = cc.SearchSession(cc.SearchConfig(slots=1, root_expand_all=expand))
     b.set_root(0, games[0], 150, True, 101)  # seed が違う
     run(b)
     assert stats_of(b, 0)[1] != a[0][1]
-
-
-def test_common_draws_changes_only_correlation():
-    """真偽で木は変わる（引きの乱数が違う）が、根の訪問数の合計は同じ。"""
-    g = midgame(5)
-    a, b = (search(g, 300, root_expand_all=True, common_draws=c) for c in (True, False))
-    assert root_stats(a, 0)["sims"] == root_stats(b, 0)["sims"] == 300
-    assert root_stats(a, 0)["visits"].sum() == root_stats(b, 0)["visits"].sum() == 300
-    assert stats_of(a, 0) != stats_of(b, 0)
 
 
 def test_sym_mode_does_not_change_search():
@@ -471,20 +460,20 @@ def test_root_choice_does_not_miss_one_ply_best(spread_positions):
     best = np.array([max(one_ply(g, m) for m in g.legal_moves().tolist()) for g in spread_positions])
     loss = best - picked_one_ply(spread_positions, 200, leaf_batch=1, **WIDE)
     assert np.all(loss == 0), loss
-    loss = best - picked_one_ply(spread_positions, 200, leaf_batch=32, **WIDE)  # virtual loss で少しずれる（実測 2 局面で 2 点）
+    loss = best - picked_one_ply(spread_positions, 200, leaf_batch=32, **WIDE)  # virtual loss で少しずれる（実測 5 局面で最大 3 点、平均 0.375 点）
     assert loss.min() >= 0 and loss.mean() <= 0.5, loss
-    loss = best - picked_one_ply(spread_positions, 200, leaf_batch=1)  # 全展開なし: 取りこぼす（実測 平均 1.9 点）
+    loss = best - picked_one_ply(spread_positions, 200, leaf_batch=1)  # 全展開なし: 取りこぼす（実測 平均 3.0 点）
     assert loss.mean() > 1, loss
 
 
 def test_leaf_batch_agreement(spread_positions):
     a = picked_one_ply(spread_positions, 200, leaf_batch=1, **WIDE)
     b = picked_one_ply(spread_positions, 200, leaf_batch=32, **WIDE)
-    assert np.mean(a == b) >= 0.75, (a, b)  # 実測 0.92
+    assert np.mean(a == b) >= 0.75, (a, b)  # 実測 0.79
 
 
 def test_leaf_batch_strength_similar():
-    # 実測（208局）で leaf_batch 1 の得点率 0.69（common_draws 真）・0.63（偽）。大負けしないことだけを見る
+    # 実測（208局）で leaf_batch 1 の得点率 0.63。大負けしないことだけを見る
     w, d, l = play_match(16, seed=3, players=[dict(leaf_batch=1, **WIDE), dict(leaf_batch=32, **WIDE)], simulations=200)
     assert 2 <= w + d / 2 <= 14, (w, d, l)
 

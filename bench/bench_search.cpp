@@ -1,5 +1,4 @@
 // 探索のベンチ（docs/SEARCH.md §5）: 決まった評価器（網なし）で collect＋符号化＋apply の 探索/秒と、1 slot あたりのメモリ。
-// スレッド数ごとに common_draws の真と偽を続けて測る。
 // 使い方: bench_search [slots=256] [simulations=800] [leaf_batch=8] [スレッド数…（既定 1 8 0）]
 #include <chrono>
 #include <cstdio>
@@ -34,9 +33,8 @@ int main(int argc, char** argv) {
 
   std::printf("slots=%d simulations=%d leaf_batch=%d sizeof(Edge)=%zu sizeof(Node)=%zu\n", slots, sims, leaf_batch,
               sizeof(Edge), sizeof(Node));
-  for (const int th : threads) for (const bool common : {true, false}) {
+  for (int th : threads) {
     SearchConfig cfg;
-    cfg.common_draws = common;
     cfg.slots = slots;
     cfg.threads = th;
     cfg.leaf_batch = leaf_batch;
@@ -63,8 +61,8 @@ int main(int argc, char** argv) {
                s.leaves.capacity() * sizeof(Leaf) + s.path.capacity() * sizeof(int32_t) +
                s.legal.capacity() * sizeof(int32_t) + s.root_priors.capacity() * sizeof(float) + sizeof(SearchSlot);
     }
-    std::printf("threads=%d common_draws=%d: %.0f simulations/s, %.0f leaves/s, %.1f leaves/collect, memory %.0f KB/slot\n",
-                th, common, total / elapsed, leaves / elapsed, static_cast<double>(leaves) / std::max(1L, steps),
+    std::printf("threads=%d: %.0f simulations/s, %.0f leaves/s, %.1f leaves/collect, memory %.0f KB/slot\n", th,
+                total / elapsed, leaves / elapsed, static_cast<double>(leaves) / std::max(1L, steps),
                 bytes / 1024.0 / slots);
   }
   return 0;

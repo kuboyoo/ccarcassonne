@@ -221,7 +221,6 @@ static void check_search(int rounds, Rng& rng) {
   cfg.leaf_batch = 1 + static_cast<int>(rng.below(24));
   cfg.sym_mode = static_cast<SymMode>(rng.below(3));
   cfg.root_expand_all = rng.below(2);
-  cfg.common_draws = rng.below(2);
   SearchConfig one = cfg;
   one.threads = 1;
   SearchSession a(cfg), b(one);
@@ -278,12 +277,11 @@ static std::vector<int> child_types(const SearchSlot& t, int e) {
 }
 
 // 引きの共通乱数（docs/SEARCH.md §4）: 根の辺の間で「k 番目に作った子の種類」が一致する割合。
-static double child_agreement(bool common) {
+static double child_agreement() {
   SearchConfig cfg;
   cfg.slots = 4;
   cfg.threads = 1;
   cfg.root_expand_all = true;
-  cfg.common_draws = common;
   SearchSession session(cfg);
   for (int i = 0; i < cfg.slots; ++i) session.set_root(i, midgame_root(100 + i), 3000, false, 7 + i);
   LeafBatch batch;
@@ -305,7 +303,7 @@ static double child_agreement(bool common) {
 }
 
 // 1つの辺の最初の子の種類の頻度が残り枚数の比に合う（多数の seed でカイ二乗）。
-static void check_draw_distribution(bool common) {
+static void check_draw_distribution() {
   const State root = midgame_root(5);
   State after = root;
   uint32_t moves[MAX_MOVES];
@@ -321,7 +319,6 @@ static void check_draw_distribution(bool common) {
   cfg.slots = 250;
   cfg.threads = 1;
   cfg.fpu_reduction = 10;  // 2回目の探索も最初の辺（gen_moves の先頭）を訪れて引く
-  cfg.common_draws = common;
   SearchSession session(cfg);
   LeafBatch batch;
   long count[NUM_TYPES] = {};
@@ -346,11 +343,10 @@ static void check_draw_distribution(bool common) {
 }
 
 static void check_common_draws() {
-  const double on = child_agreement(true), off = child_agreement(false);
-  std::printf("common_draws: child agreement %.3f (on) / %.3f (off)\n", on, off);
-  CHECK(on > 0.9 && off < 0.5);
-  check_draw_distribution(true);
-  check_draw_distribution(false);
+  const double agree = child_agreement();
+  std::printf("common draws: child agreement %.3f\n", agree);
+  CHECK(agree > 0.9);
+  check_draw_distribution();
 }
 
 static bool same_result(const SolveResult& a, const SolveResult& b) {

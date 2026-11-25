@@ -21,7 +21,7 @@ struct SearchConfig {
   int slots = 1;
   int leaf_batch = 8;
   int threads = 0;  // 0 は全コア
-  double c_puct = 1.5;
+  double c_puct = 0.25;
   double fpu_reduction = 0.2;
   double pw_c = 1.0;
   double pw_alpha = 0.5;
@@ -30,7 +30,6 @@ struct SearchConfig {
   SymMode sym_mode = SymMode::SEARCH;
   int token_multiple = 32;
   bool root_expand_all = false;  // 根の評価の直後に根の全合法手を1回ずつ訪れる
-  bool common_draws = true;      // 引きの共通乱数（同じ深さの辺の j 回目の標本に同じ乱数）
 
   // 不正なら理由を返す。
   const char* invalid() const {
@@ -307,7 +306,7 @@ struct SearchSlot {
         uint32_t total = 0;
         for (int i = 0; i < k; ++i) total += weights[i];
         const int j = edges[e].n - 1 + edges[e].vl;  // この辺の標本の番号
-        uint32_t r = cfg.common_draws ? common_draw(draw_key, depth, j, 0, total) : rng.below(total);
+        uint32_t r = common_draw(draw_key, depth, j, 0, total);  // 引きの共通乱数（docs/SEARCH.md §2 の 3）
         int t = 0;
         while (r >= weights[t]) r -= weights[t++];
         const int type = types[t];
@@ -326,24 +325,17 @@ struct SearchSlot {
             ++started;
             break;
           }
-          // 上限: 既存の子から確率に比例して選び直す
-          uint32_t sum = 0;
-          for (int x = edges[e].child; x >= 0; x = nodes[x].sibling) sum += s.remaining[nodes[x].type];
-          if (cfg.common_draws) {  // 兄弟の辺で順が揃うよう、種類の昇順に見る
-            int of_type[NUM_TYPES];
-            uint32_t w[NUM_TYPES] = {};
-            for (int x = edges[e].child; x >= 0; x = nodes[x].sibling) {
-              of_type[nodes[x].type] = x;
-              w[nodes[x].type] = s.remaining[nodes[x].type];
-            }
-            r = common_draw(draw_key, depth, j, 1, sum);
-            int u = 0;
-            while (r >= w[u]) r -= w[u++];
-            c = of_type[u];
-          } else {
-            r = rng.below(sum);
-            for (c = edges[e].child; r >= s.remaining[nodes[c].type]; c = nodes[c].sibling) r -= s.remaining[nodes[c].type];
+          // 上限: 既存の子から確率に比例して選び直す。兄弟の辺で順が揃うよう、種類の昇順に見る
+          int of_type[NUM_TYPES];
+          uint32_t w[NUM_TYPES] = {}, sum = 0;
+          for (int x = edges[e].child; x >= 0; x = nodes[x].sibling) {
+            of_type[nodes[x].type] = x;
+            sum += w[nodes[x].type] = s.remaining[nodes[x].type];
           }
+          r = common_draw(draw_key, depth, j, 1, sum);
+          int u = 0;
+          while (r >= w[u]) r -= w[u++];
+          c = of_type[u];
         }
         if (nodes[c].pending) {
           path.resize(begin);
