@@ -3,6 +3,7 @@
  "tiles": [
   {
    "id": "bent_road",
+   "letter": "V",
    "count": 9,
    "monastery": false,
    "cities": [],
@@ -39,6 +40,7 @@
   },
   {
    "id": "chapel",
+   "letter": "B",
    "count": 4,
    "monastery": true,
    "cities": [],
@@ -64,6 +66,7 @@
   },
   {
    "id": "chapel_with_road",
+   "letter": "A",
    "count": 2,
    "monastery": true,
    "cities": [],
@@ -93,6 +96,7 @@
   },
   {
    "id": "city_bottom_grass",
+   "letter": "R",
    "count": 3,
    "monastery": false,
    "cities": [
@@ -124,6 +128,7 @@
   },
   {
    "id": "city_bottom_grass_shield",
+   "letter": "Q",
    "count": 1,
    "monastery": false,
    "cities": [
@@ -154,6 +159,7 @@
   },
   {
    "id": "city_bottom_road",
+   "letter": "T",
    "count": 1,
    "monastery": false,
    "cities": [
@@ -195,6 +201,7 @@
   },
   {
    "id": "city_bottom_road_shield",
+   "letter": "S",
    "count": 2,
    "monastery": false,
    "cities": [
@@ -236,6 +243,7 @@
   },
   {
    "id": "city_diagonal_top_left_road",
+   "letter": "P",
    "count": 3,
    "monastery": false,
    "cities": [
@@ -277,6 +285,7 @@
   },
   {
    "id": "city_diagonal_top_left_shield_road",
+   "letter": "O",
    "count": 2,
    "monastery": false,
    "cities": [
@@ -318,6 +327,7 @@
   },
   {
    "id": "city_diagonal_top_right",
+   "letter": "N",
    "count": 3,
    "monastery": false,
    "cities": [
@@ -350,6 +360,7 @@
   },
   {
    "id": "city_diagonal_top_right_shield",
+   "letter": "M",
    "count": 2,
    "monastery": false,
    "cities": [
@@ -382,6 +393,7 @@
   },
   {
    "id": "city_left_right",
+   "letter": "H",
    "count": 3,
    "monastery": false,
    "cities": [
@@ -420,6 +432,7 @@
   },
   {
    "id": "city_narrow",
+   "letter": "G",
    "count": 1,
    "monastery": false,
    "cities": [
@@ -458,6 +471,7 @@
   },
   {
    "id": "city_narrow_shield",
+   "letter": "F",
    "count": 2,
    "monastery": false,
    "cities": [
@@ -496,6 +510,7 @@
   },
   {
    "id": "city_top",
+   "letter": "E",
    "count": 5,
    "monastery": false,
    "cities": [
@@ -529,6 +544,7 @@
   },
   {
    "id": "city_top_crossroads",
+   "letter": "L",
    "count": 3,
    "monastery": false,
    "cities": [
@@ -581,6 +597,7 @@
   },
   {
    "id": "city_top_right",
+   "letter": "I",
    "count": 2,
    "monastery": false,
    "cities": [
@@ -619,6 +636,7 @@
   },
   {
    "id": "city_top_road_bend_left",
+   "letter": "K",
    "count": 3,
    "monastery": false,
    "cities": [
@@ -661,6 +679,7 @@
   },
   {
    "id": "city_top_road_bend_right",
+   "letter": "J",
    "count": 3,
    "monastery": false,
    "cities": [
@@ -703,6 +722,7 @@
   },
   {
    "id": "city_top_straight_road",
+   "letter": "D",
    "count": 4,
    "monastery": false,
    "cities": [
@@ -745,6 +765,7 @@
   },
   {
    "id": "crossroads",
+   "letter": "X",
    "count": 1,
    "monastery": false,
    "cities": [],
@@ -798,6 +819,7 @@
   },
   {
    "id": "full_city_with_shield",
+   "letter": "C",
    "count": 1,
    "monastery": false,
    "cities": [
@@ -819,6 +841,7 @@
   },
   {
    "id": "straight_road",
+   "letter": "U",
    "count": 8,
    "monastery": false,
    "cities": [],
@@ -855,6 +878,7 @@
   },
   {
    "id": "three_split_road",
+   "letter": "W",
    "count": 4,
    "monastery": false,
    "cities": [],

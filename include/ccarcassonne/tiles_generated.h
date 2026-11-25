@@ -16,6 +16,8 @@ enum Kind : uint8_t { CITY = 1, ROAD = 2, FIELD = 3, MONASTERY = 4 };
 // 0:bent_road 1:chapel 2:chapel_with_road 3:city_bottom_grass 4:city_bottom_grass_shield 5:city_bottom_road 6:city_bottom_road_shield 7:city_diagonal_top_left_road 8:city_diagonal_top_left_shield_road 9:city_diagonal_top_right 10:city_diagonal_top_right_shield 11:city_left_right 12:city_narrow 13:city_narrow_shield 14:city_top 15:city_top_crossroads 16:city_top_right 17:city_top_road_bend_left 18:city_top_road_bend_right 19:city_top_straight_road 20:crossroads 21:full_city_with_shield 22:straight_road 23:three_split_road
 constexpr uint8_t TYPE_COUNT[24] = {9, 4, 2, 3, 1, 1, 2, 3, 2, 3, 2, 3, 1, 2, 5, 3, 2, 3, 3, 4, 1, 1, 8, 4};
 constexpr uint8_t NUM_ROT[24] = {4, 1, 4, 4, 4, 4, 4, 4, 4, 4, 4, 2, 2, 2, 4, 4, 4, 4, 4, 4, 1, 1, 2, 4};
+// UCP の種類の記号（docs/PROTOCOL.md §2.2）
+constexpr char TYPE_LETTERS[25] = "VBARQTSPONMHGFELIKJDXCUW";
 
 // [type][rot]
 constexpr uint8_t EDGES[24][4] = {{175, 190, 250, 235}, {255, 0, 0, 0}, {254, 251, 239, 191}, {213, 87, 93, 117}, {213, 87, 93, 117}, {149, 86, 89, 101}, {149, 86, 89, 101}, {165, 150, 90, 105}, {165, 150, 90, 105}, {245, 215, 95, 125}, {245, 215, 95, 125}, {221, 119, 0, 0}, {221, 119, 0, 0}, {221, 119, 0, 0}, {253, 247, 223, 127}, {169, 166, 154, 106}, {245, 215, 95, 125}, {173, 182, 218, 107}, {233, 167, 158, 122}, {185, 230, 155, 110}, {170, 0, 0, 0}, {85, 0, 0, 0}, {187, 238, 0, 0}, {171, 174, 186, 234}};

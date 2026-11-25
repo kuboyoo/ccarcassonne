@@ -704,5 +704,75 @@ PYBIND11_MODULE(_core, m) {
         int out[2];
         projected_scores(g.s, out);
         return std::make_tuple(out[0], out[1]);
-      });
+      })
+      // ---- UCP（M5。docs/PROTOCOL.md §6）----
+      // CPN からの復元: 開始タイルから置いた順に引いて置き直し（盤に残っているミープルだけ）、捨て札を山札から除き、
+      // 得点を設定する。hand は種類・-1（引く前）・-2（終局）。
+      .def_static(
+          "from_public",
+          [](const Arr<int32_t>& placements, std::pair<int, int> scores, const Arr<int32_t>& discards, int hand) {
+            need(placements.ndim() == 2 && placements.shape(1) == 5, "placements は [n,5]");
+            need(discards.ndim() == 1 && discards.size() == NUM_TYPES, "discards は24要素");
+            const py::ssize_t n = placements.shape(0);
+            need(n >= 1 && n <= MAX_TILES, "置いたタイルの数が範囲外");
+            auto p = placements.unchecked<2>();
+            need(p(0, 0) == 0 && p(0, 1) == 0 && p(0, 2) == START_TYPE && p(0, 3) == 0 && p(0, 4) == 0,
+                 "最初のタイルは開始タイル");
+            Game g;
+            State& s = g.s;
+            for (py::ssize_t i = 1; i < n; ++i) {
+              const int x = p(i, 0), y = p(i, 1), type = p(i, 2), rot = p(i, 3), slot = p(i, 4);
+              need(s.phase == AWAIT_DRAW, "途中で終局している");
+              need(type >= 0 && type < NUM_TYPES, "種類の番号が範囲外");
+              need(placeable_mask(s) >> type & 1, "残っていないか置けない種類");
+              need(x >= -71 && x <= 71 && y >= -71 && y <= 71 && rot >= 0 && rot < 4 && slot >= 0 && slot < NUM_SLOTS,
+                   "手が範囲外");
+              draw(s, type);
+              const uint32_t mv = pack_move(x, y, rot, slot);
+              need(is_legal(s, mv), "置けない配置");
+              apply(s, mv);
+            }
+            const int32_t* d = discards.data();
+            for (int t = 0; t < NUM_TYPES; ++t) need(d[t] >= 0, "捨て札の枚数が負");
+            if (hand == -2) {
+              int placed[NUM_TYPES] = {};
+              for (int t = 0; t < s.n_tiles; ++t) ++placed[s.tile_type[t]];
+              for (int t = 0; t < NUM_TYPES; ++t)
+                need(d[t] == TYPE_COUNT[t] - placed[t], "終局の捨て札は置かなかった残り全部");
+              if (s.phase != OVER) detail::finish<false>(s, nullptr);
+            } else {
+              need(s.phase == AWAIT_DRAW, "終局している");
+              for (int t = 0; t < NUM_TYPES; ++t) {
+                need(d[t] <= s.remaining[t], "捨て札が残りより多い");
+                s.remaining[t] = static_cast<uint8_t>(s.remaining[t] - d[t]);
+                s.n_remaining = static_cast<uint8_t>(s.n_remaining - d[t]);
+              }
+              need(placeable_mask(s) != 0, "置けるタイルが残っていない（終局のはず）");
+              if (hand >= 0) {
+                need(hand < NUM_TYPES && (placeable_mask(s) >> hand & 1), "手持ちが残っていないか置けない種類");
+                draw(s, hand);
+              } else {
+                need(hand == -1, "hand は種類・-1・-2");
+              }
+            }
+            need(scores.first >= 0 && scores.first <= INT16_MAX && scores.second >= 0 && scores.second <= INT16_MAX,
+                 "得点が範囲外");
+            s.score[0] = static_cast<int16_t>(scores.first);
+            s.score[1] = static_cast<int16_t>(scores.second);
+            return g;
+          },
+          py::arg("placements"), py::arg("scores"), py::arg("discards"), py::arg("hand"));
+
+  m.attr("TYPE_LETTERS") = std::string(TYPE_LETTERS);
+  m.def("tile_table", [] {
+    py::dict d;
+    d["count"] = py::array_t<uint8_t>(NUM_TYPES, TYPE_COUNT);
+    d["num_rot"] = py::array_t<uint8_t>(NUM_TYPES, NUM_ROT);
+    d["num_pieces"] = py::array_t<uint8_t>({NUM_TYPES, 4}, &NUM_PIECES[0][0]);
+    d["kind"] = py::array_t<uint8_t>({NUM_TYPES, 4, MAX_PIECES}, &KIND[0][0][0]);
+    d["side_mask"] = py::array_t<uint8_t>({NUM_TYPES, 4, MAX_PIECES}, &SIDE_MASK[0][0][0]);
+    d["half_mask"] = py::array_t<uint8_t>({NUM_TYPES, 4, MAX_PIECES}, &HALF_MASK[0][0][0]);
+    d["slot"] = py::array_t<uint8_t>({NUM_TYPES, 4, MAX_PIECES}, &SLOT[0][0][0]);
+    return d;
+  });
 }

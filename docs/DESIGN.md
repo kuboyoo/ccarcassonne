@@ -54,7 +54,7 @@ move = (cell << 6) | (rot << 4) | slot        // uint32、22 bit
 生成物はコミットし、作り直して差分が出ないことをテストする。回転の正規化（断片の並び順）は
 carcassonne-research の `tiles.py` と同じ規則にする（差分テストで断片番号が一致する）。
 
-- `TYPE_COUNT[24]`、`START_TYPE`、`NUM_ROT[24]`
+- `TYPE_COUNT[24]`、`START_TYPE`、`NUM_ROT[24]`、`TYPE_LETTERS`（UCP の種類の記号 A〜X。`docs/PROTOCOL.md` §2.2）
 - (type, rot) ごと: `EDGES`（辺ごと2bit: 1都市・2道・3草原 を1バイトに詰めたもの）、`NUM_PIECES`、
   `SIDE_PIECE[4]`、`HALF_PIECE[8]`、`SLOT_PIECE[14]`（無効は -1）、`MONASTERY_PIECE`
 - (type, rot, piece) ごと: `KIND`、`SIDE_MASK`（4bit）、`HALF_MASK`（8bit）、`PENNANT`、`CITY_ADJ`（草原が接する都市断片のビット）、`SLOT`
@@ -211,6 +211,24 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
   `solve_batch(games, max_ms, threads, max_nodes=0, exact=True, score_diff=True) -> dict`（局面ごとに並列）
 - 状態の定数 `PROVEN_WIN`・`PROVEN_LOSS`・`SOLVED`・`TIMEOUT`・`UNPROVEN`
 
+### Python binding（M5 で足したもの）
+
+仕様は `docs/PROTOCOL.md`（UCP の表記と棋譜）。表記の読み書きは Python（`python/ccarcassonne/ucp.py`）で、C++ に足したのは
+表と CPN の復元の入口だけ。不正な入力はすべて `ValueError`。
+
+- C++: `TYPE_LETTERS`（種類番号の順の24文字 `A`〜`X`）、`tile_table() -> dict`（`count` [24]、`num_rot` [24]、断片ごとの
+  `kind`・`side_mask`・`half_mask`・`slot` [24,4,8]、`num_pieces` [24,4]）、
+  `Game.from_public(placements, scores, discards, hand) -> Game`（`placements` int32 [n,5] は開始タイルを含む置いた順の
+  x, y, type, rot, slot。`discards` は種類ごとの枚数 [24]、`hand` は種類・`-1`（引く前）・`-2`（終局）。`docs/PROTOCOL.md` §6）
+- 手と引き: `format_move(move, type) -> str`・`parse_move(text, type) -> move`（正準形へ直す。合法かは見ない）、
+  `format_turn(discards, draw, move=None) -> str`・`parse_turn(text) -> (discards, draw, move か None)`（捨ては種類番号の昇順）、
+  `play_turns(game, text)`（`position ... moves` の列を検証つきで進める。最後だけ `<種類>` 単独を許す）
+- 局面: `to_cpn(game) -> str`、`from_cpn(text) -> Game`
+- 棋譜: `KifuMove(player, discards, draw, move, ms=None, comment="")`、
+  `Kifu(moves, result, final_scores, headers={}, position="startpos")`（`headers` は `Format`・`Players` 以外のキー）、
+  `build_kifu_text(kifu) -> str`、`parse_kifu_text(text) -> Kifu`、`replay_kifu(kifu) -> Game`（再生して結果を照合し、
+  最後の局面を返す。読み書きの両方が使う）、`kifus_from_bundle(games) -> list[Kifu]`、`bundle_from_kifus(kifus) -> dict`
+
 ## 6. 検証
 
 1. **タイル表**: 生成した表が、carcassonne-research の `tiles.py` から書き出した基準（`tests/data/variants_reference.json`）と一致。
@@ -243,6 +261,7 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
 9. **性能**: `pytest -m performance` と `bench/` に分ける。倍率は同じ実行内の比で出す。
 10. **終盤の読み切り（M4）**: `docs/SOLVER.md`「検証」。自己検査は乱択の終盤の読み切り（スレッド数・枝刈りの有無で
    ビット一致、証明と厳密値の整合）も回す。
+11. **UCP の表記と棋譜（M5）**: `docs/PROTOCOL.md` §6。
 
 ## 7. 観測と方策の添字（M2）
 
@@ -289,10 +308,11 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
 data/tiles.json                 タイル定義
 tools/gen_tiles.py              tiles_generated.h を作る
 tools/gen_reference_traces.py   基準の棋譜を作る（carcassonne-research が要る）
+tools/gen_ucp_reference.py      UCP の表記の基準データ（tests/data/ucp/）を作る
 include/ccarcassonne/           ヘッダだけのコア（tiles_generated.h、engine.h、observation.h、greedy.h、search.h、solver.h）
 src/bindings.cpp                pybind11
-python/ccarcassonne/            Python パッケージ
-tests/                          pytest（tests/native/ は C++ の自己検査、tests/data/ は基準の棋譜とタイル表）
+python/ccarcassonne/            Python パッケージ（ucp.py は UCP の表記と棋譜）
+tests/                          pytest（tests/native/ は C++ の自己検査、tests/data/ は基準の棋譜・タイル表・UCP の表記）
 bench/                          マイクロベンチ
 ```
 

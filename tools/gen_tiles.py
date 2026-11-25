@@ -97,7 +97,7 @@ def build() -> dict:
             {"pieces": ps, "edges": edges_of(ps), "side_piece": side_piece(ps), "half_piece": half_piece(ps)}
             for ps in seen.values()
         ]
-        types.append({"id": raw["id"], "count": raw["count"], "variants": variants})
+        types.append({"id": raw["id"], "letter": raw["letter"], "count": raw["count"], "variants": variants})
     start = [t["id"] for t in types].index(data["start_tile"])
     return {"types": types, "start": start}
 
@@ -196,6 +196,8 @@ def render() -> str:
     assert all(row == tb["start"] for row in sym["type"][tb["start"]])
     fit_types = [sum(1 << ti for ti in range(n) if fit[req][ti]) for req in range(256)]
     total_pieces = sum(t["count"] * len(t["variants"][0]["pieces"]) for t in types)
+    letters = "".join(t["letter"] for t in types)
+    assert sorted(letters) == [chr(ord("A") + i) for i in range(n)]
 
     lines = [
         "// 生成物。手で編集しない（tools/gen_tiles.py で作り直す）。",
@@ -216,6 +218,8 @@ def render() -> str:
         "// " + " ".join(f"{i}:{t['id']}" for i, t in enumerate(types)),
         f"constexpr uint8_t TYPE_COUNT[{n}] = {_arr([t['count'] for t in types])};",
         f"constexpr uint8_t NUM_ROT[{n}] = {_arr([len(t['variants']) for t in types])};",
+        "// UCP の種類の記号（docs/PROTOCOL.md §2.2）",
+        f'constexpr char TYPE_LETTERS[{n + 1}] = "{letters}";',
         "",
         "// [type][rot]",
         f"constexpr uint8_t EDGES[{n}][4] = {_arr(per_variant(lambda v: sum(e << (2 * s) for s, e in enumerate(v['edges'])), 0))};",

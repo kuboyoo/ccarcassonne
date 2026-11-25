@@ -1,4 +1,4 @@
-"""カルカソンヌ（基本72枚・2人対戦）のルールエンジン。docs/DESIGN.md と docs/OBSERVATION.md を参照。"""
+"""カルカソンヌ（基本72枚・2人対戦）のルールエンジン。docs/DESIGN.md・docs/OBSERVATION.md・docs/PROTOCOL.md を参照。"""
 
 from ._core import (
     AWAIT_DRAW,
@@ -12,6 +12,7 @@ from ._core import (
     SOLVED,
     START_TYPE,
     TIMEOUT,
+    TYPE_LETTERS,
     UNPROVEN,
     Game,
     Rng,
@@ -25,10 +26,27 @@ from ._core import (
     play_greedy_games,
     solve,
     solve_batch,
+    tile_table,
     token_feature_names,
     transform_move,
     transform_type,
     unpack_move,
+)
+from .ucp import (
+    Kifu,
+    KifuMove,
+    bundle_from_kifus,
+    build_kifu_text,
+    format_move,
+    format_turn,
+    from_cpn,
+    kifus_from_bundle,
+    parse_kifu_text,
+    parse_move,
+    parse_turn,
+    play_turns,
+    replay_kifu,
+    to_cpn,
 )
 
 __all__ = [
@@ -43,6 +61,7 @@ __all__ = [
     "SOLVED",
     "START_TYPE",
     "TIMEOUT",
+    "TYPE_LETTERS",
     "UNPROVEN",
     "Game",
     "Rng",
@@ -56,8 +75,23 @@ __all__ = [
     "play_greedy_games",
     "solve",
     "solve_batch",
+    "tile_table",
     "token_feature_names",
     "transform_move",
     "transform_type",
     "unpack_move",
+    "Kifu",
+    "KifuMove",
+    "bundle_from_kifus",
+    "build_kifu_text",
+    "format_move",
+    "format_turn",
+    "from_cpn",
+    "kifus_from_bundle",
+    "parse_kifu_text",
+    "parse_move",
+    "parse_turn",
+    "play_turns",
+    "replay_kifu",
+    "to_cpn",
 ]

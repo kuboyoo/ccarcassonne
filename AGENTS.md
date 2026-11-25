@@ -21,6 +21,7 @@
 - `docs/RULES.md`: ルールの正本。
 - `docs/DESIGN.md`: エンジンの設計の正本（データ構造・API・検証・性能目標）。
 - `docs/ROADMAP.md`: 段階と進捗。作業の前後に更新する。
+- `docs/PROTOCOL.md`: UCP（手・局面 CPN・棋譜 KIFU の表記と通信）の正本。実装は `python/ccarcassonne/ucp.py`。
 
 ## 確認コマンド
 
@@ -38,6 +39,7 @@ cmake -S . -B build/asan -DCCARCASSONNE_SANITIZE=ON && cmake --build build/asan 
 cmake -S . -B build/tsan -DCCARCASSONNE_TSAN=ON && cmake --build build/tsan -j && build/tsan/selfcheck 1000   # TSan
 .venv/bin/python tools/gen_tiles.py                 # タイル表を作り直す
 .venv/bin/python tools/gen_reference_traces.py      # 基準の棋譜を作り直す（../carcassonne-research が要る）
+.venv/bin/python tools/gen_ucp_reference.py         # UCP の表記の基準データ tests/data/ucp/ を作り直す
 ```
 
 `.venv` は `python3 -m venv .venv && .venv/bin/pip install numpy pytest pybind11 scikit-build-core` で作る。
@@ -47,3 +49,4 @@ cmake -S . -B build/tsan -DCCARCASSONNE_TSAN=ON && cmake --build build/tsan -j &
 - `.venv/`、`build/`、`*.so`、`__pycache__/` をコミットしない。
 - 走行中のプロセスが読み込んでいる `.so` を `cp` や `pip install -e` で上書きしない（差し替えは `mv`）。
 - `include/ccarcassonne/tiles_generated.h` を手で編集しない（`tools/gen_tiles.py` で作り直す）。
+- `tests/data/ucp/` を手で編集しない（`tools/gen_ucp_reference.py` で作り直す）。
