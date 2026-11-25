@@ -57,7 +57,8 @@ def test_config_defaults():
     assert (c.slots, c.leaf_batch, c.threads, c.token_multiple, c.sym_mode) == (1, 8, 0, 32, "search")
     assert (c.c_puct, c.fpu_reduction, c.pw_c, c.pw_alpha) == (1.5, 0.2, 1.0, 0.5)
     assert (c.dirichlet_total_alpha, c.dirichlet_epsilon) == pytest.approx((10.83, 0.25))
-    assert c.root_expand_all is False
+    assert c.root_expand_all is False and c.common_draws is True
+    assert cc.SearchConfig(common_draws=False).common_draws is False
     c = cc.SearchConfig(slots=3, leaf_batch=2)
     assert (c.slots, c.leaf_batch) == (3, 2)
     for bad in (dict(slots=0), dict(leaf_batch=0), dict(token_multiple=0), dict(dirichlet_epsilon=1.5)):
@@ -138,9 +139,10 @@ def test_leaves_of_both_phases():
 # ---- 根の統計と不変条件 ---------------------------------------------------------------------
 
 
-def test_root_stats_and_invariants():
+@pytest.mark.parametrize("common", [True, False])
+def test_root_stats_and_invariants(common):
     g = midgame(3)
-    s = search(g, 300, leaf_batch=8)
+    s = search(g, 300, leaf_batch=8, common_draws=common)
     st = root_stats(s, 0)
     np.testing.assert_array_equal(st["moves"], g.legal_moves())
     n = len(st["moves"])
@@ -261,12 +263,13 @@ def stats_of(session, slot):
             float(st["value"]), float(st["raw"]), st["sims"]]
 
 
-@pytest.mark.parametrize("expand", [False, True])
-def test_deterministic_across_threads_and_slots(expand):
+@pytest.mark.parametrize("expand,common", [(False, True), (True, True), (False, False), (True, False)])
+def test_deterministic_across_threads_and_slots(expand, common):
     games = [midgame(20 + i) for i in range(6)]
 
     def go(slots, order, threads):
-        s = cc.SearchSession(cc.SearchConfig(slots=slots, threads=threads, leaf_batch=8, root_expand_all=expand))
+        s = cc.SearchSession(cc.SearchConfig(slots=slots, threads=threads, leaf_batch=8, root_expand_all=expand,
+                                             common_draws=common))
         for i, slot in enumerate(order):
             s.set_root(slot, games[i], 150 + 10 * i, True, 100 + i)
         run(s)
@@ -275,10 +278,20 @@ def test_deterministic_across_threads_and_slots(expand):
     a = go(6, list(range(6)), 1)
     assert go(6, list(range(6)), 4) == a
     assert go(9, [8, 0, 5, 2, 7, 3], 3) == a
-    b = cc.SearchSession(cc.SearchConfig(slots=1, root_expand_all=expand))
+    assert go(6, list(range(6)), 1) == a  # 同じ seed の2回目
+    b = cc.SearchSession(cc.SearchConfig(slots=1, root_expand_all=expand, common_draws=common))
     b.set_root(0, games[0], 150, True, 101)  # seed が違う
     run(b)
     assert stats_of(b, 0)[1] != a[0][1]
+
+
+def test_common_draws_changes_only_correlation():
+    """真偽で木は変わる（引きの乱数が違う）が、根の訪問数の合計は同じ。"""
+    g = midgame(5)
+    a, b = (search(g, 300, root_expand_all=True, common_draws=c) for c in (True, False))
+    assert root_stats(a, 0)["sims"] == root_stats(b, 0)["sims"] == 300
+    assert root_stats(a, 0)["visits"].sum() == root_stats(b, 0)["visits"].sum() == 300
+    assert stats_of(a, 0) != stats_of(b, 0)
 
 
 def test_sym_mode_does_not_change_search():
@@ -471,8 +484,9 @@ def test_leaf_batch_agreement(spread_positions):
 
 
 def test_leaf_batch_strength_similar():
-    w, d, l = play_match(8, seed=3, players=[dict(leaf_batch=1, **WIDE), dict(leaf_batch=32, **WIDE)], simulations=200)
-    assert 1 <= w + d / 2 <= 7, (w, d, l)
+    # 実測（208局）で leaf_batch 1 の得点率 0.69（common_draws 真）・0.63（偽）。大負けしないことだけを見る
+    w, d, l = play_match(16, seed=3, players=[dict(leaf_batch=1, **WIDE), dict(leaf_batch=32, **WIDE)], simulations=200)
+    assert 2 <= w + d / 2 <= 14, (w, d, l)
 
 
 def test_search_beats_random():

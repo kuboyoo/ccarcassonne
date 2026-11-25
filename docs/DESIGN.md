@@ -198,7 +198,7 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
 仕様は `docs/SEARCH.md` §3。
 
 - `SearchConfig(slots, leaf_batch, threads, c_puct, fpu_reduction, pw_c, pw_alpha, dirichlet_total_alpha,
-  dirichlet_epsilon, sym_mode, token_multiple, root_expand_all)`（キーワード引数、既定値は `docs/SEARCH.md` §3）
+  dirichlet_epsilon, sym_mode, token_multiple, root_expand_all, common_draws)`（キーワード引数、既定値は `docs/SEARCH.md` §3）
 - `SearchSession(config)`: `set_root(slot, game, simulations, noise, seed)`、`all_done()`、`collect() -> dict`、
   `apply(priors, values) -> 終えた slot`（int32）、根の統計 `root_moves(slot)`・`root_visits(slot)`・`root_q(slot)`・
   `root_priors(slot)`・`root_value(slot)`・`root_raw_value(slot)`・`simulations(slot)`、検証用の `check_tree(slot)`
@@ -275,6 +275,7 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
   平らな配列で返す。Python が網を1回実行し、`apply()` が事前確率と価値を返す。slot ごとにスレッドへ分け、ロックなし、
   決定的（seed が同じならスレッド数・slot の割り当てに依らず根の統計がビット一致）。
 - 「置く → 引く」の2層。辺が確率節点を兼ね、引きの子は種類で集約し、progressive widening で足す。
+  引きの標本は既定で同じ深さの辺どうしで共通の乱数を使う（`common_draws`、`docs/SEARCH.md` §2 の 3）。
 - 葉は確率節点（置いた直後）で価値を評価し、再訪で引きの子を足して決定節点で方策と価値を評価する
   （`dlcarcassonne/docs/DESIGN.md` §4）。終局は最終得点から厳密な値。
 - 節点と辺は添字で指す配列（各24バイト）。slot の置き場は `set_root` のたびに使い回す。手をまたぐ木の再利用はしない

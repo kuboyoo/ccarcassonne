@@ -30,6 +30,7 @@ struct SearchConfig {
   SymMode sym_mode = SymMode::SEARCH;
   int token_multiple = 32;
   bool root_expand_all = false;  // 根の評価の直後に根の全合法手を1回ずつ訪れる
+  bool common_draws = true;      // 引きの共通乱数（同じ深さの辺の j 回目の標本に同じ乱数）
 
   // 不正なら理由を返す。
   const char* invalid() const {
@@ -100,6 +101,21 @@ inline double gamma(Rng& rng, double a) {
   }
 }
 
+// splitmix64 の混ぜ合わせ（状態を持たない）。
+inline uint64_t mix64(uint64_t z) {
+  z += 0x9E3779B97F4A7C15ull;
+  z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+  z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+  return z ^ (z >> 31);
+}
+
+// 引きの共通乱数（docs/SEARCH.md §2 の 3）: 鍵・深さ d・その辺の標本の番号 j・用途から [0, total) の値。
+// 上位32bit × total で写すので、total が少し違っても同じ u はほぼ同じ位置に当たる。
+inline uint32_t common_draw(uint64_t key, int d, int j, int purpose, uint32_t total) {
+  const uint64_t u = mix64(key ^ mix64(static_cast<uint64_t>(d) << 34 | static_cast<uint64_t>(j) << 2 | purpose));
+  return static_cast<uint32_t>(((u >> 32) * total) >> 32);
+}
+
 // 終局の値（その局面の手番側から見た値）。
 inline float terminal_value(const State& s) {
   const int me = s.player, a = s.score[me], b = s.score[me ^ 1];
@@ -127,6 +143,7 @@ struct SearchSlot {
   std::vector<float> root_priors;  // 雑音を足す前
   std::vector<int32_t> legal;      // 符号化の作業領域
   Rng rng, sym_rng;
+  uint64_t draw_key = 0;   // 引きの共通乱数の鍵
   uint8_t search_sym = 0;  // SymMode::SEARCH のときの、この探索の sym
   int simulations = 0, started = 0, done = 0;
   float raw_value = 0;
@@ -142,6 +159,7 @@ struct SearchSlot {
     rng = Rng(seed);
     sym_rng = Rng(Rng(seed ^ 0xD1B54A32D192ED03ull).next());
     search_sym = static_cast<uint8_t>(sym_rng.below(NUM_SYMS));
+    draw_key = Rng(seed ^ 0x8CB92BA72F3D8DD7ull).next();
     simulations = sims;
     started = done = 0;
     raw_value = 0;
@@ -259,7 +277,7 @@ struct SearchSlot {
     while (static_cast<int>(leaves.size()) < cfg.leaf_batch && started < simulations) {
       State s = root;
       const size_t begin = path.size();
-      int node = 0;
+      int node = 0, depth = 0;  // depth: ここまでに通った引きの数
       path.push_back(node_step(0));
       for (;;) {
         const int e = select(node, cfg);
@@ -288,7 +306,8 @@ struct SearchSlot {
         const int k = chance_outcomes(s, types, weights);
         uint32_t total = 0;
         for (int i = 0; i < k; ++i) total += weights[i];
-        uint32_t r = rng.below(total);
+        const int j = edges[e].n - 1 + edges[e].vl;  // この辺の標本の番号
+        uint32_t r = cfg.common_draws ? common_draw(draw_key, depth, j, 0, total) : rng.below(total);
         int t = 0;
         while (r >= weights[t]) r -= weights[t++];
         const int type = types[t];
@@ -310,8 +329,21 @@ struct SearchSlot {
           // 上限: 既存の子から確率に比例して選び直す
           uint32_t sum = 0;
           for (int x = edges[e].child; x >= 0; x = nodes[x].sibling) sum += s.remaining[nodes[x].type];
-          r = rng.below(sum);
-          for (c = edges[e].child; r >= s.remaining[nodes[c].type]; c = nodes[c].sibling) r -= s.remaining[nodes[c].type];
+          if (cfg.common_draws) {  // 兄弟の辺で順が揃うよう、種類の昇順に見る
+            int of_type[NUM_TYPES];
+            uint32_t w[NUM_TYPES] = {};
+            for (int x = edges[e].child; x >= 0; x = nodes[x].sibling) {
+              of_type[nodes[x].type] = x;
+              w[nodes[x].type] = s.remaining[nodes[x].type];
+            }
+            r = common_draw(draw_key, depth, j, 1, sum);
+            int u = 0;
+            while (r >= w[u]) r -= w[u++];
+            c = of_type[u];
+          } else {
+            r = rng.below(sum);
+            for (c = edges[e].child; r >= s.remaining[nodes[c].type]; c = nodes[c].sibling) r -= s.remaining[nodes[c].type];
+          }
         }
         if (nodes[c].pending) {
           path.resize(begin);
@@ -319,6 +351,7 @@ struct SearchSlot {
         }
         draw(s, nodes[c].type);
         node = c;
+        ++depth;
         path.push_back(node_step(c));
       }
     }
