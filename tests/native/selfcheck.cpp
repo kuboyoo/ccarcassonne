@@ -222,7 +222,6 @@ static void check_search(int rounds, Rng& rng) {
   cfg.sym_mode = static_cast<SymMode>(rng.below(3));
   cfg.root_expand_all = rng.below(2);
   cfg.vl_penalty = 0.5 * static_cast<double>(rng.below(3));  // 0・0.5・1
-  cfg.chance_backup = static_cast<ChanceBackup>(rng.below(2));
   SearchConfig one = cfg;
   one.threads = 1;
   SearchSession a(cfg), b(one);
@@ -242,7 +241,7 @@ static void check_search(int rounds, Rng& rng) {
     CHECK(fa == fb);
     CHECK(ba.legal_ids == bb.legal_ids && ba.tokens == bb.tokens && ba.slot_of == bb.slot_of);
     for (int i = 0; i < cfg.slots; ++i) {
-      const std::string err = a.slot(i).check(cfg.chance_backup);
+      const std::string err = a.slot(i).check();
       if (!err.empty()) std::fprintf(stderr, "search: %s\n", err.c_str());
       CHECK(err.empty());
     }
@@ -344,7 +343,7 @@ static void check_draw_distribution() {
   CHECK(chi2 < (k - 1) + 6 * std::sqrt(2.0 * (k - 1)));
 }
 
-// ChanceBackup::PROB の式（docs/SEARCH.md §2 の 4・§4）: 木を根から局面を作り直しながらたどり、v0_e・v_D を決まった評価器で
+// 確率節点の値の式（docs/SEARCH.md §2 の 4・§4）: 木を根から局面を作り直しながらたどり、v0_e・v_D を決まった評価器で
 // 求め直して、全部の辺と決定節点が式を満たすことを確かめる。
 static double g_prob_err = 0;
 static void check_prob_node(const SearchSlot& t, int id, const State& s) {
@@ -396,7 +395,6 @@ static void check_prob_backup() {
     cfg.threads = 1;
     cfg.leaf_batch = 1 + static_cast<int>(rng.below(16));
     cfg.root_expand_all = rng.below(2);
-    cfg.chance_backup = ChanceBackup::PROB;
     SearchSession session(cfg);
     std::vector<State> roots;
     for (int i = 0; i < cfg.slots; ++i) {
@@ -406,7 +404,7 @@ static void check_prob_backup() {
     LeafBatch batch;
     while (!session.all_done()) batch.step(session);
     for (int i = 0; i < cfg.slots; ++i) {
-      CHECK(session.slot(i).check(ChanceBackup::PROB).empty());
+      CHECK(session.slot(i).check().empty());
       check_prob_node(session.slot(i), 0, roots[i]);
     }
   }

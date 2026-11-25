@@ -129,7 +129,7 @@ init → AWAIT_DRAW ⇄ AWAIT_MOVE → … → OVER
 - 近似の範囲: `draw(type)` は「その前に置けないタイルを捨てた枚数」を再現しない（捨てずに山札に残す）。
   置けないタイルは稀（ほぼ終盤だけ）なので探索ではこの近似を使い、実戦・自己対戦・棋譜は `draw_random` と
   `discard` で厳密に進める。
-  探索の確率節点の子は、作るときの `chance_outcomes` の重みと合計を持ち、`chance_backup = "prob"` の逆戻しで
+  探索の確率節点の子は、作るときの `chance_outcomes` の重みと合計を持ち、確率節点の値の逆戻しで
   引く確率として使う（`docs/SEARCH.md` §2 の 4）。
 - `apply(State&, move)`: 検証なし（探索用）。配置 → ミープル → 得点 → 手番交代 → 山札が尽きたか置けるタイルがなければ終局処理。
   `apply(State&, move, ScoreLog&)` は得点のたびに、得点した地物の全ノードへ 得点者（ビット）と点を書く（棋譜の再生で
@@ -200,7 +200,7 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
 仕様は `docs/SEARCH.md` §3。
 
 - `SearchConfig(slots, leaf_batch, threads, c_puct, fpu_reduction, vl_penalty, pw_c, pw_alpha, dirichlet_total_alpha,
-  dirichlet_epsilon, sym_mode, token_multiple, root_expand_all, chance_backup)`（キーワード引数、既定値は `docs/SEARCH.md` §3）
+  dirichlet_epsilon, sym_mode, token_multiple, root_expand_all)`（キーワード引数、既定値は `docs/SEARCH.md` §3）
 - `SearchSession(config)`: `set_root(slot, game, simulations, noise, seed)`、`all_done()`、`collect() -> dict`、
   `apply(priors, values) -> 終えた slot`（int32）、根の統計 `root_moves(slot)`・`root_visits(slot)`・`root_q(slot)`・
   `root_priors(slot)`・`root_value(slot)`・`root_raw_value(slot)`・`simulations(slot)`、検証用の `check_tree(slot)`、
@@ -302,9 +302,9 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
   `docs/SEARCH.md` §2 の 1）。
 - 葉は確率節点（置いた直後）で価値を評価し、再訪で引きの子を足して決定節点で方策と価値を評価する
   （`dlcarcassonne/docs/DESIGN.md` §4）。終局は最終得点から厳密な値。
-- 確率節点の値は `chance_backup` で選ぶ: `"visits"`（既定。最初の評価と通った子の値の訪問数での平均）・`"prob"`
-  （評価済みの子の値を引く確率で重み付けし、残りの確率を最初の評価に配る）。決定節点はどちらも訪問数での平均
-  （`docs/SEARCH.md` §2 の 4）。学習側の直接対局で決めたら負けた方を消す。
+- 確率節点の値は、評価済みの子の値を引く確率で重み付けし、残りの確率を最初の評価に配る。決定節点は辺の今の値の
+  訪問数での平均（`docs/SEARCH.md` §2 の 4）。訪問数での平均の方式は学習側の直接対局で強さが同等（各400局の3本の平均で
+  確率の重み付けの得点率 0.512 ± 0.013）だった一方、根の Q の seed によるぶれが大きかったので消した。
 - 節点と辺は添字で指す配列（各24バイト。辺は手・子の数・状態を32ビットに詰め、最初の評価を16ビットで持つ）。slot の置き場は `set_root` のたびに使い回す。手をまたぐ木の再利用はしない
   （dlsplendor で有無の差なし）。
 - 根の統計（全合法手の訪問数・Q・事前確率、根の値）、探索数、葉の束の大きさを外から変えられる。時間制限は Python が

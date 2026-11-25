@@ -388,18 +388,11 @@ py::dict solve_batch(py::sequence games, int64_t max_ms, int threads, int64_t ma
 }
 
 constexpr const char* SYM_MODE_NAMES[] = {"none", "search", "leaf"};
-constexpr const char* CHANCE_BACKUP_NAMES[] = {"visits", "prob"};
 
 SymMode parse_sym_mode(const std::string& v) {
   for (int i = 0; i < 3; ++i)
     if (v == SYM_MODE_NAMES[i]) return static_cast<SymMode>(i);
   throw py::value_error("sym_mode は \"none\"・\"search\"・\"leaf\"");
-}
-
-ChanceBackup parse_chance_backup(const std::string& v) {
-  for (int i = 0; i < 2; ++i)
-    if (v == CHANCE_BACKUP_NAMES[i]) return static_cast<ChanceBackup>(i);
-  throw py::value_error("chance_backup は \"visits\"・\"prob\"");
 }
 
 // 探索のセッション（docs/SEARCH.md §3）。collect の後は apply まで collect・set_root を受けない。
@@ -594,16 +587,16 @@ PYBIND11_MODULE(_core, m) {
   py::class_<SearchConfig>(m, "SearchConfig")
       .def(py::init([](int slots, int leaf_batch, int threads, double c_puct, double fpu_reduction, double vl_penalty,
                        double pw_c, double pw_alpha, double dirichlet_total_alpha, double dirichlet_epsilon, const std::string& sym_mode,
-                       int token_multiple, bool root_expand_all, const std::string& chance_backup) {
+                       int token_multiple, bool root_expand_all) {
              return SearchConfig{slots, leaf_batch, threads, c_puct, fpu_reduction, vl_penalty, pw_c, pw_alpha,
                                  dirichlet_total_alpha, dirichlet_epsilon, parse_sym_mode(sym_mode), token_multiple,
-                                 root_expand_all, parse_chance_backup(chance_backup)};
+                                 root_expand_all};
            }),
            py::kw_only(), py::arg("slots") = 1, py::arg("leaf_batch") = 8, py::arg("threads") = 0,
            py::arg("c_puct") = 0.25, py::arg("fpu_reduction") = 0.2, py::arg("vl_penalty") = 1.0,
            py::arg("pw_c") = 1.0, py::arg("pw_alpha") = 0.5,
            py::arg("dirichlet_total_alpha") = 10.83, py::arg("dirichlet_epsilon") = 0.25, py::arg("sym_mode") = "search",
-           py::arg("token_multiple") = 32, py::arg("root_expand_all") = false, py::arg("chance_backup") = "visits")
+           py::arg("token_multiple") = 32, py::arg("root_expand_all") = false)
       .def_readwrite("slots", &SearchConfig::slots)
       .def_readwrite("leaf_batch", &SearchConfig::leaf_batch)
       .def_readwrite("threads", &SearchConfig::threads)
@@ -618,11 +611,7 @@ PYBIND11_MODULE(_core, m) {
           "sym_mode", [](const SearchConfig& c) { return std::string(SYM_MODE_NAMES[static_cast<int>(c.sym_mode)]); },
           [](SearchConfig& c, const std::string& v) { c.sym_mode = parse_sym_mode(v); })
       .def_readwrite("token_multiple", &SearchConfig::token_multiple)
-      .def_readwrite("root_expand_all", &SearchConfig::root_expand_all)
-      .def_property(
-          "chance_backup",
-          [](const SearchConfig& c) { return std::string(CHANCE_BACKUP_NAMES[static_cast<int>(c.chance_backup)]); },
-          [](SearchConfig& c, const std::string& v) { c.chance_backup = parse_chance_backup(v); });
+      .def_readwrite("root_expand_all", &SearchConfig::root_expand_all);
 
   py::class_<PySearchSession>(m, "SearchSession")
       .def(py::init<const SearchConfig&>(), py::arg("config"))
@@ -649,7 +638,7 @@ PYBIND11_MODULE(_core, m) {
       .def("tree_stats", &PySearchSession::tree_stats, py::arg("slot"))
       .def("check_tree", [](const PySearchSession& p, int slot) {
         if (p.awaiting_apply) throw std::runtime_error("collect の後は apply を先に呼ぶ");
-        std::string err = p.root(slot).check(p.s.config().chance_backup);
+        std::string err = p.root(slot).check();
         if (!err.empty()) throw std::runtime_error("slot " + std::to_string(slot) + ": " + err);
       });
 

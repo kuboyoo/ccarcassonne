@@ -1,11 +1,9 @@
 // 探索のベンチ（docs/SEARCH.md §5）: 決まった評価器（網なし）で collect＋符号化＋apply の 探索/秒と、1 slot あたりのメモリ。
 // 1回の collect の葉の数の平均は、探索中の slot ごとの平均（leaf_batch が上限。vl_penalty が小さいと減る）。
-// 使い方: bench_search [slots=256] [simulations=800] [leaf_batch=8] [vl_penalty=1] [chance_backup=visits|prob]
-//                     [スレッド数…（既定 1 8 0）]
+// 使い方: bench_search [slots=256] [simulations=800] [leaf_batch=8] [vl_penalty=1] [スレッド数…（既定 1 8 0）]
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <vector>
 
 #include "ccarcassonne/greedy.h"
@@ -19,9 +17,8 @@ int main(int argc, char** argv) {
   const int sims = argc > 2 ? std::atoi(argv[2]) : 800;
   const int leaf_batch = argc > 3 ? std::atoi(argv[3]) : 8;
   const double vl_penalty = argc > 4 ? std::atof(argv[4]) : 1.0;
-  const bool prob = argc > 5 && std::strcmp(argv[5], "prob") == 0;
   std::vector<int> threads;
-  for (int i = 6; i < argc; ++i) threads.push_back(std::atoi(argv[i]));
+  for (int i = 5; i < argc; ++i) threads.push_back(std::atoi(argv[i]));
   if (threads.empty()) threads = {1, 8, 0};
 
   // 中盤（30手目）の局面
@@ -36,15 +33,14 @@ int main(int argc, char** argv) {
     draw_random(s, rng);
   }
 
-  std::printf("slots=%d simulations=%d leaf_batch=%d vl_penalty=%g chance_backup=%s sizeof(Edge)=%zu sizeof(Node)=%zu\n",
-              slots, sims, leaf_batch, vl_penalty, prob ? "prob" : "visits", sizeof(Edge), sizeof(Node));
+  std::printf("slots=%d simulations=%d leaf_batch=%d vl_penalty=%g sizeof(Edge)=%zu sizeof(Node)=%zu\n", slots, sims,
+              leaf_batch, vl_penalty, sizeof(Edge), sizeof(Node));
   for (int th : threads) {
     SearchConfig cfg;
     cfg.slots = slots;
     cfg.threads = th;
     cfg.leaf_batch = leaf_batch;
     cfg.vl_penalty = vl_penalty;
-    cfg.chance_backup = prob ? ChanceBackup::PROB : ChanceBackup::VISITS;
     SearchSession session(cfg);
     LeafBatch batch;
     long total = 0, leaves = 0, rounds = 0, collects = 0;  // collects: 探索中の slot ごとの collect の回数
