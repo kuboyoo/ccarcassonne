@@ -3,6 +3,8 @@
 // 木探索（docs/SEARCH.md §4）: 多スレッドの collect/apply を不変条件つきで反復し、1スレッドの結果とビット一致を確かめる。
 // 終盤の読み切り（docs/SOLVER.md「検証」）: スレッド数・枝刈りの有無で結果がビット一致し、証明と厳密値が整合する。
 // TSan（CCARCASSONNE_TSAN=ON）でも回す。
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -219,6 +221,7 @@ static void check_search(int rounds, Rng& rng) {
   cfg.leaf_batch = 1 + static_cast<int>(rng.below(24));
   cfg.sym_mode = static_cast<SymMode>(rng.below(3));
   cfg.root_expand_all = rng.below(2);
+  cfg.common_draws = rng.below(2);
   SearchConfig one = cfg;
   one.threads = 1;
   SearchSession a(cfg), b(one);
@@ -251,6 +254,103 @@ static void check_search(int rounds, Rng& rng) {
     if (a.all_done())
       for (int i = 0; i < cfg.slots; ++i) start(i);
   }
+}
+
+// 30手目の局面（貪欲法と乱択）。
+static State midgame_root(uint64_t seed) {
+  Rng rng(seed);
+  State s;
+  init(s);
+  for (int k = 0; k < 30; ++k) {
+    draw_random(s, rng);
+    apply(s, greedy_move(s, rng, 0.3, 1.0));
+  }
+  draw_random(s, rng);
+  return s;
+}
+
+// 辺 e の子の種類（作った順）。子の連結リストは作った順の逆。
+static std::vector<int> child_types(const SearchSlot& t, int e) {
+  std::vector<int> out;
+  for (int c = t.edges[e].child; c >= 0; c = t.nodes[c].sibling) out.push_back(t.nodes[c].type);
+  std::reverse(out.begin(), out.end());
+  return out;
+}
+
+// 引きの共通乱数（docs/SEARCH.md §4）: 根の辺の間で「k 番目に作った子の種類」が一致する割合。
+static double child_agreement(bool common) {
+  SearchConfig cfg;
+  cfg.slots = 4;
+  cfg.threads = 1;
+  cfg.root_expand_all = true;
+  cfg.common_draws = common;
+  SearchSession session(cfg);
+  for (int i = 0; i < cfg.slots; ++i) session.set_root(i, midgame_root(100 + i), 3000, false, 7 + i);
+  LeafBatch batch;
+  while (!session.all_done()) batch.step(session);
+  long same = 0, pairs = 0;
+  for (int i = 0; i < cfg.slots; ++i) {
+    const SearchSlot& t = session.slot(i);
+    std::vector<std::vector<int>> kids;
+    for (int k = 0; k < t.nodes[0].n_edges; ++k) {
+      std::vector<int> c = child_types(t, t.nodes[0].first_edge + k);
+      if (c.size() >= 2) kids.push_back(c);
+    }
+    for (size_t a = 0; a < kids.size(); ++a)
+      for (size_t b = a + 1; b < kids.size(); ++b)
+        for (size_t k = 0; k < std::min(kids[a].size(), kids[b].size()); ++k, ++pairs) same += kids[a][k] == kids[b][k];
+  }
+  CHECK(pairs > 1000);
+  return static_cast<double>(same) / pairs;
+}
+
+// 1つの辺の最初の子の種類の頻度が残り枚数の比に合う（多数の seed でカイ二乗）。
+static void check_draw_distribution(bool common) {
+  const State root = midgame_root(5);
+  State after = root;
+  uint32_t moves[MAX_MOVES];
+  gen_moves(root, moves);
+  apply(after, moves[0]);
+  CHECK(after.phase == AWAIT_DRAW);
+  uint8_t types[NUM_TYPES], weights[NUM_TYPES];
+  const int k = chance_outcomes(after, types, weights);
+  CHECK(k >= 5);
+  double total = 0;
+  for (int i = 0; i < k; ++i) total += weights[i];
+  SearchConfig cfg;
+  cfg.slots = 250;
+  cfg.threads = 1;
+  cfg.fpu_reduction = 10;  // 2回目の探索も最初の辺（gen_moves の先頭）を訪れて引く
+  cfg.common_draws = common;
+  SearchSession session(cfg);
+  LeafBatch batch;
+  long count[NUM_TYPES] = {};
+  const int rounds = 16;
+  for (int r = 0; r < rounds; ++r) {
+    for (int i = 0; i < cfg.slots; ++i) session.set_root(i, root, 2, false, 1000003ull * r + i);
+    while (!session.all_done()) batch.step(session);
+    for (int i = 0; i < cfg.slots; ++i) {
+      const std::vector<int> c = child_types(session.slot(i), session.slot(i).nodes[0].first_edge);
+      CHECK(c.size() == 1);
+      ++count[c[0]];
+    }
+  }
+  const double n = static_cast<double>(rounds) * cfg.slots;
+  double chi2 = 0;
+  for (int i = 0; i < k; ++i) {
+    const double expect = n * weights[i] / total;
+    chi2 += (count[types[i]] - expect) * (count[types[i]] - expect) / expect;
+  }
+  if (!(chi2 < (k - 1) + 6 * std::sqrt(2.0 * (k - 1)))) std::fprintf(stderr, "chi2=%.1f k=%d\n", chi2, k);
+  CHECK(chi2 < (k - 1) + 6 * std::sqrt(2.0 * (k - 1)));
+}
+
+static void check_common_draws() {
+  const double on = child_agreement(true), off = child_agreement(false);
+  std::printf("common_draws: child agreement %.3f (on) / %.3f (off)\n", on, off);
+  CHECK(on > 0.9 && off < 0.5);
+  check_draw_distribution(true);
+  check_draw_distribution(false);
 }
 
 static bool same_result(const SolveResult& a, const SolveResult& b) {
@@ -294,6 +394,7 @@ int main(int argc, char** argv) {
   for (auto& v : grid) v = -1;
   Rng rng(20261124);
   long moves = 0;
+  check_common_draws();
   for (g_game = 0; g_game < games; ++g_game) {
     State s, logged;
     init(s);
