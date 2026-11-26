@@ -17,6 +17,10 @@ namespace ccarcassonne {
 // 葉の対称（docs/SEARCH.md §2）: NONE は常に 0、SEARCH は set_root ごとに1つ乱択して全部の葉に、LEAF は葉ごとに乱択。
 enum class SymMode : uint8_t { NONE = 0, SEARCH = 1, LEAF = 2 };
 
+// 研究枠（docs/SEARCH.md §2「研究枠」）: 辺の2回目以降の引きの選び方。SAMPLE は共通乱数で標本、PROB は P/(1+N+vl) 最大、
+// IMPACT は P·(ε+δ)/(1+N+vl) 最大。
+enum class DrawSelect : uint8_t { SAMPLE = 0, PROB = 1, IMPACT = 2 };
+
 struct SearchConfig {
   int slots = 1;
   int leaf_batch = 8;
@@ -31,6 +35,10 @@ struct SearchConfig {
   SymMode sym_mode = SymMode::SEARCH;
   int token_multiple = 32;
   bool root_expand_all = false;  // 根の評価の直後に根の全合法手を1回ずつ訪れる
+  // 研究枠（docs/SEARCH.md §2「研究枠」）。既定は今までの探索。
+  DrawSelect draw_select = DrawSelect::SAMPLE;
+  double draw_impact_eps = 0.05;
+  bool exact_leaf = false;  // 置いた直後の山札が残り1枚の辺を厳密値にする
 
   // 不正なら理由を返す。
   const char* invalid() const {
@@ -43,6 +51,7 @@ struct SearchConfig {
     if (!(vl_penalty >= 0) || !std::isfinite(vl_penalty)) return "vl_penalty は0以上の有限値";
     if (!(dirichlet_total_alpha > 0) || !(dirichlet_epsilon >= 0 && dirichlet_epsilon <= 1))
       return "dirichlet_total_alpha は正、dirichlet_epsilon は 0〜1";
+    if (!(draw_impact_eps > 0) || !std::isfinite(draw_impact_eps)) return "draw_impact_eps は正の有限値";
     return nullptr;
   }
 };
@@ -129,6 +138,25 @@ inline float terminal_value(const State& s) {
   return a > b ? 1.0f : a < b ? -1.0f : 0.0f;
 }
 
+// 山札の残り1枚の「置いた直後」の局面 s の厳密値（s の手番＝最後の1枚を引く側から見た値。docs/SEARCH.md §2「研究枠」）。
+// 残りの1枚は必ず置ける（置けなければ apply が終局にしている）。引いて全合法手を置き、終局の値の最大。
+inline float last_tile_value(const State& s) {
+  uint8_t types[NUM_TYPES], weights[NUM_TYPES];
+  chance_outcomes(s, types, weights);
+  State d = s;
+  draw(d, types[0]);
+  uint32_t moves[MAX_MOVES];
+  const int n = gen_moves(d, moves);
+  float best = -1;
+  for (int i = 0; i < n; ++i) {
+    State x = d;
+    apply(x, moves[i]);
+    const float v = terminal_value(x);
+    best = std::max(best, x.player == d.player ? v : -v);
+  }
+  return best;
+}
+
 }  // namespace search_detail
 
 // 評価を待つ葉。
@@ -199,6 +227,63 @@ struct SearchSlot {
       vs += p * d.w / d.n;
     }
     return vs + (1.0 - ps) * unpack_v0(e.v0);
+  }
+
+  // 辺の葉（置いた直後の局面 s）を網なしで決められるなら、その値（s の手番から見た値）を v に入れて真を返す。
+  // 終局と、exact_leaf のときの山札の残り1枚（docs/SEARCH.md §2「研究枠」）。
+  static bool exact_edge(const State& s, const SearchConfig& cfg, float& v) {
+    using namespace search_detail;
+    if (s.phase == OVER) {
+      v = terminal_value(s);
+      return true;
+    }
+    if (cfg.exact_leaf && s.n_remaining == 1) {
+      v = last_tile_value(s);
+      return true;
+    }
+    return false;
+  }
+
+  // 研究枠の引きの選び方（docs/SEARCH.md §2「研究枠」）。候補は widen なら chance_outcomes の全種類、でなければ既存の子の
+  // 種類。得点が最大の種類（同点は番号の小さい方）の types の添字を返す。
+  int choose_draw(const Edge& e, const uint8_t* types, const uint8_t* weights, int k, uint32_t total, bool widen,
+                  const SearchConfig& cfg) const {
+    int child_of[NUM_TYPES];
+    std::fill(child_of, child_of + NUM_TYPES, -1);
+    for (int c = e.child; c >= 0; c = nodes[c].sibling) child_of[nodes[c].type] = c;
+    const bool impact = cfg.draw_select == DrawSelect::IMPACT;
+    const double v0 = unpack_v0(e.v0);  // V_c と同じく置いた直後の手番から見た値
+    double delta_bar = 0;               // 評価済みの子の |V_c − v0| の P_c 重み付き平均
+    if (impact) {
+      double ps = 0, ds = 0;
+      for (int c = e.child; c >= 0; c = nodes[c].sibling) {
+        const Node& d = nodes[c];
+        if (!d.n) continue;
+        const double p = static_cast<double>(d.weight) / d.total;
+        ps += p;
+        ds += p * std::fabs(static_cast<double>(d.w) / d.n - v0);
+      }
+      if (ps > 0) delta_bar = ds / ps;
+    }
+    int best = -1;
+    double best_s = -1;
+    for (int i = 0; i < k; ++i) {
+      const int c = child_of[types[i]];
+      if (c < 0 && !widen) continue;
+      double n = 0, delta = delta_bar;
+      if (c >= 0) {
+        const Node& d = nodes[c];
+        n = d.n + d.vl;
+        if (d.n) delta = std::fabs(static_cast<double>(d.w) / d.n - v0);
+      }
+      double score = static_cast<double>(weights[i]) / total / (1 + n);
+      if (impact) score *= cfg.draw_impact_eps + delta;
+      if (score > best_s) {
+        best_s = score;
+        best = i;
+      }
+    }
+    return best;
   }
 
   // PUCT（docs/SEARCH.md §2 の 1）。virtual loss は訪問数に足し、Q には vl_penalty の罰として入れる。
@@ -278,9 +363,10 @@ struct SearchSlot {
       path.push_back(node_step(0));
       path.push_back(edge_step(e));
       ++started;
-      if (s.phase == OVER) {
+      float v;
+      if (exact_edge(s, cfg, v)) {
         edges[e].flags |= EDGE_TERMINAL;
-        backup(begin, path.size(), terminal_value(s), false);
+        backup(begin, path.size(), v, false);
         path.resize(begin);
         ++done;
       } else {
@@ -314,9 +400,12 @@ struct SearchSlot {
         const int e = select(node, cfg);
         path.push_back(edge_step(e));
         apply(s, edges[e].move);
-        if (s.phase == OVER) {
+        // 終局の辺（exact_leaf の厳密値の辺を含む）。値は初回だけ使い、以後は v0 から計算し直す
+        float v = unpack_v0(edges[e].v0);
+        if ((edges[e].flags & EDGE_TERMINAL) ||
+            (edges[e].n == 0 && !(edges[e].flags & EDGE_PENDING) && exact_edge(s, cfg, v))) {
           edges[e].flags |= EDGE_TERMINAL;
-          backup(begin, path.size(), terminal_value(s), false);
+          backup(begin, path.size(), v, false);
           path.resize(begin);
           ++started;
           ++done;
@@ -337,16 +426,23 @@ struct SearchSlot {
         const int k = chance_outcomes(s, types, weights);
         uint32_t total = 0;
         for (int i = 0; i < k; ++i) total += weights[i];
-        const int j = edges[e].n - 1 + edges[e].vl;  // この辺の標本の番号
-        uint32_t r = common_draw(draw_key, depth, j, 0, total);  // 引きの共通乱数（docs/SEARCH.md §2 の 3）
+        auto widen = [&] {  // 子の数が progressive widening の上限未満
+          const int limit = static_cast<int>(std::ceil(cfg.pw_c * std::pow(static_cast<double>(edges[e].n), cfg.pw_alpha)));
+          return static_cast<int>(edges[e].n_children) < limit;
+        };
         int t = 0;
-        while (r >= weights[t]) r -= weights[t++];
+        if (cfg.draw_select == DrawSelect::SAMPLE) {
+          const int j = edges[e].n - 1 + edges[e].vl;  // この辺の標本の番号
+          uint32_t r = common_draw(draw_key, depth, j, 0, total);  // 引きの共通乱数（docs/SEARCH.md §2 の 3）
+          while (r >= weights[t]) r -= weights[t++];
+        } else {
+          t = choose_draw(edges[e], types, weights, k, total, widen(), cfg);
+        }
         const int type = types[t];
         int c = edges[e].child;
         while (c >= 0 && nodes[c].type != type) c = nodes[c].sibling;
         if (c < 0) {
-          const int limit = static_cast<int>(std::ceil(cfg.pw_c * std::pow(static_cast<double>(edges[e].n), cfg.pw_alpha)));
-          if (static_cast<int>(edges[e].n_children) < limit) {
+          if (widen()) {
             draw(s, type);
             c = add_node(s, type, weights[t], total);
             nodes[c].sibling = edges[e].child;
@@ -364,7 +460,7 @@ struct SearchSlot {
             of_type[nodes[x].type] = x;
             sum += w[nodes[x].type] = s.remaining[nodes[x].type];
           }
-          r = common_draw(draw_key, depth, j, 1, sum);
+          uint32_t r = common_draw(draw_key, depth, edges[e].n - 1 + edges[e].vl, 1, sum);
           int u = 0;
           while (r >= w[u]) r -= w[u++];
           c = of_type[u];

@@ -222,6 +222,8 @@ static void check_search(int rounds, Rng& rng) {
   cfg.sym_mode = static_cast<SymMode>(rng.below(3));
   cfg.root_expand_all = rng.below(2);
   cfg.vl_penalty = 0.5 * static_cast<double>(rng.below(3));  // 0・0.5・1
+  cfg.draw_select = static_cast<DrawSelect>(rng.below(3));    // 研究枠
+  cfg.exact_leaf = rng.below(2);
   SearchConfig one = cfg;
   one.threads = 1;
   SearchSession a(cfg), b(one);
@@ -419,6 +421,95 @@ static void check_common_draws() {
   check_draw_distribution();
 }
 
+// 研究枠の引きの選び方（docs/SEARCH.md §2「研究枠」・§4）。fpu_reduction を大きくして根の最初の辺だけを訪れ、
+// pw_c を大きくして上限を効かなくする。boost の種類を引いた子の部分木だけ、次に引く側から見て −0.9 にする評価器
+// （boost < 0 は決まった評価器のまま）。
+struct DrawRun {
+  std::vector<int> types, weights;  // 最初の辺の chance_outcomes
+  int total = 0;
+  std::vector<long> visits;  // 種類ごとの子の訪問数
+  long samples = 0;          // 辺の標本の数 M = N_e − 1
+};
+
+static DrawRun draw_run(DrawSelect mode, int boost, int sims) {
+  const State root = midgame_root(5);
+  SearchConfig cfg;
+  cfg.threads = 1;
+  cfg.leaf_batch = 1;
+  cfg.fpu_reduction = 10;
+  cfg.pw_c = 1000;
+  cfg.sym_mode = SymMode::NONE;
+  cfg.draw_select = mode;
+  SearchSession session(cfg);
+  session.set_root(0, root, sims, false, 1);
+  LeafBatch batch;
+  while (!session.all_done()) {
+    batch.collect(session);
+    batch.evaluate();
+    for (int i = 0; i < batch.B && boost >= 0; ++i) {  // 1 slot なので葉 i は slot 0 の i 番目
+      const State& x = session.slot(0).leaves[i].state;
+      const int k = root.n_tiles + 1;  // 根の手の次に引いたタイル
+      const bool drew = x.n_tiles > k ? x.tile_type[k] == boost : x.n_tiles == k && x.phase == AWAIT_MOVE && x.cur_type == boost;
+      if (drew) batch.values[i] = x.player == root.player ? 0.9f : -0.9f;
+    }
+    session.apply(batch.priors.data(), batch.offsets.data(), batch.values.data());
+  }
+  const SearchSlot& t = session.slot(0);
+  CHECK(t.check().empty());
+  const Edge& e = t.edges[t.nodes[0].first_edge];
+  State after = root;
+  apply(after, e.move);
+  uint8_t types[NUM_TYPES], weights[NUM_TYPES];
+  const int k = chance_outcomes(after, types, weights);
+  DrawRun r;
+  r.visits.assign(NUM_TYPES, 0);
+  for (int i = 0; i < k; ++i) {
+    r.types.push_back(types[i]);
+    r.weights.push_back(weights[i]);
+    r.total += weights[i];
+  }
+  for (int c = e.child; c >= 0; c = t.nodes[c].sibling) r.visits[t.nodes[c].type] = t.nodes[c].n;
+  r.samples = e.n - 1;
+  CHECK(e.n == sims);  // 根の辺は最初の1本だけ
+  return r;
+}
+
+static void check_draw_select() {
+  // "prob": D'Hondt（Jefferson）の割り当て。max_c P_c/(1+N_c) ≤ min_{N_c≥1} P_c/N_c（最後に選んだ時の得点が残りのどれ以上）、
+  // 下の割当 N_c ≥ ⌊M·P_c⌋、N·P_c からのずれは 1 前後。
+  const DrawRun p = draw_run(DrawSelect::PROB, -1, 2000);
+  CHECK(p.types.size() >= 5);
+  double lo = 0, hi = 1e9, dev = 0;
+  long sum = 0;
+  int kids = 0;
+  for (size_t i = 0; i < p.types.size(); ++i) kids += p.visits[p.types[i]] > 0;
+  for (size_t i = 0; i < p.types.size(); ++i) {
+    const double P = static_cast<double>(p.weights[i]) / p.total;
+    const long n = p.visits[p.types[i]];
+    sum += n;
+    lo = std::max(lo, P / (1 + n));
+    if (n) hi = std::min(hi, P / n);
+    dev = std::max(dev, std::fabs(n - P * p.samples));
+    CHECK(n >= std::floor(P * p.samples));
+  }
+  std::printf("draw_select prob: M=%ld k=%d max|N-M*P|=%.2f\n", p.samples, kids, dev);
+  CHECK(sum == p.samples && kids == static_cast<int>(p.types.size()));
+  CHECK(lo <= hi + 1e-12);
+  CHECK(dev <= 1.5);
+  // 決定的
+  const DrawRun p2 = draw_run(DrawSelect::PROB, -1, 2000);
+  CHECK(p2.visits == p.visits);
+  // "impact": boost の種類（確率の最も小さい種類）の子が "prob" より多くもらう
+  size_t rare = 0;
+  for (size_t i = 1; i < p.types.size(); ++i)
+    if (p.weights[i] < p.weights[rare]) rare = i;
+  const int boost = p.types[rare];
+  const DrawRun bp = draw_run(DrawSelect::PROB, boost, 2000), bi = draw_run(DrawSelect::IMPACT, boost, 2000);
+  std::printf("draw_select impact: boosted type %d (P=%.3f) visits prob %ld impact %ld\n", boost,
+              static_cast<double>(p.weights[rare]) / p.total, bp.visits[boost], bi.visits[boost]);
+  CHECK(bi.visits[boost] > 2 * bp.visits[boost]);
+}
+
 static bool same_result(const SolveResult& a, const SolveResult& b) {
   return a.status == b.status && a.best_move == b.best_move &&
          std::memcmp(&a.win_prob, &b.win_prob, sizeof(double)) == 0 &&
@@ -462,6 +553,7 @@ int main(int argc, char** argv) {
   long moves = 0;
   check_common_draws();
   check_prob_backup();
+  check_draw_select();
   for (g_game = 0; g_game < games; ++g_game) {
     State s, logged;
     init(s);

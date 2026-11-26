@@ -395,6 +395,14 @@ SymMode parse_sym_mode(const std::string& v) {
   throw py::value_error("sym_mode は \"none\"・\"search\"・\"leaf\"");
 }
 
+constexpr const char* DRAW_SELECT_NAMES[] = {"sample", "prob", "impact"};
+
+DrawSelect parse_draw_select(const std::string& v) {
+  for (int i = 0; i < 3; ++i)
+    if (v == DRAW_SELECT_NAMES[i]) return static_cast<DrawSelect>(i);
+  throw py::value_error("draw_select は \"sample\"・\"prob\"・\"impact\"");
+}
+
 // 探索のセッション（docs/SEARCH.md §3）。collect の後は apply まで collect・set_root を受けない。
 struct PySearchSession {
   SearchSession s;
@@ -587,16 +595,18 @@ PYBIND11_MODULE(_core, m) {
   py::class_<SearchConfig>(m, "SearchConfig")
       .def(py::init([](int slots, int leaf_batch, int threads, double c_puct, double fpu_reduction, double vl_penalty,
                        double pw_c, double pw_alpha, double dirichlet_total_alpha, double dirichlet_epsilon, const std::string& sym_mode,
-                       int token_multiple, bool root_expand_all) {
+                       int token_multiple, bool root_expand_all, const std::string& draw_select, double draw_impact_eps,
+                       bool exact_leaf) {
              return SearchConfig{slots, leaf_batch, threads, c_puct, fpu_reduction, vl_penalty, pw_c, pw_alpha,
                                  dirichlet_total_alpha, dirichlet_epsilon, parse_sym_mode(sym_mode), token_multiple,
-                                 root_expand_all};
+                                 root_expand_all, parse_draw_select(draw_select), draw_impact_eps, exact_leaf};
            }),
            py::kw_only(), py::arg("slots") = 1, py::arg("leaf_batch") = 8, py::arg("threads") = 0,
            py::arg("c_puct") = 0.25, py::arg("fpu_reduction") = 0.2, py::arg("vl_penalty") = 1.0,
            py::arg("pw_c") = 1.0, py::arg("pw_alpha") = 0.5,
            py::arg("dirichlet_total_alpha") = 10.83, py::arg("dirichlet_epsilon") = 0.25, py::arg("sym_mode") = "search",
-           py::arg("token_multiple") = 32, py::arg("root_expand_all") = false)
+           py::arg("token_multiple") = 32, py::arg("root_expand_all") = false, py::arg("draw_select") = "sample",
+           py::arg("draw_impact_eps") = 0.05, py::arg("exact_leaf") = false)
       .def_readwrite("slots", &SearchConfig::slots)
       .def_readwrite("leaf_batch", &SearchConfig::leaf_batch)
       .def_readwrite("threads", &SearchConfig::threads)
@@ -611,7 +621,12 @@ PYBIND11_MODULE(_core, m) {
           "sym_mode", [](const SearchConfig& c) { return std::string(SYM_MODE_NAMES[static_cast<int>(c.sym_mode)]); },
           [](SearchConfig& c, const std::string& v) { c.sym_mode = parse_sym_mode(v); })
       .def_readwrite("token_multiple", &SearchConfig::token_multiple)
-      .def_readwrite("root_expand_all", &SearchConfig::root_expand_all);
+      .def_readwrite("root_expand_all", &SearchConfig::root_expand_all)
+      .def_property(
+          "draw_select", [](const SearchConfig& c) { return std::string(DRAW_SELECT_NAMES[static_cast<int>(c.draw_select)]); },
+          [](SearchConfig& c, const std::string& v) { c.draw_select = parse_draw_select(v); })
+      .def_readwrite("draw_impact_eps", &SearchConfig::draw_impact_eps)
+      .def_readwrite("exact_leaf", &SearchConfig::exact_leaf);
 
   py::class_<PySearchSession>(m, "SearchSession")
       .def(py::init<const SearchConfig&>(), py::arg("config"))

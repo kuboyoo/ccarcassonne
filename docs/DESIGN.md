@@ -200,7 +200,7 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
 仕様は `docs/SEARCH.md` §3。
 
 - `SearchConfig(slots, leaf_batch, threads, c_puct, fpu_reduction, vl_penalty, pw_c, pw_alpha, dirichlet_total_alpha,
-  dirichlet_epsilon, sym_mode, token_multiple, root_expand_all)`（キーワード引数、既定値は `docs/SEARCH.md` §3）
+  dirichlet_epsilon, sym_mode, token_multiple, root_expand_all, draw_select, draw_impact_eps, exact_leaf)`（キーワード引数、既定値は `docs/SEARCH.md` §3）
 - `SearchSession(config)`: `set_root(slot, game, simulations, noise, seed)`、`all_done()`、`collect() -> dict`、
   `apply(priors, values) -> 終えた slot`（int32）、根の統計 `root_moves(slot)`・`root_visits(slot)`・`root_q(slot)`・
   `root_priors(slot)`・`root_value(slot)`・`root_raw_value(slot)`・`simulations(slot)`、検証用の `check_tree(slot)`、
