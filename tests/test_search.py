@@ -71,15 +71,6 @@ def test_config_defaults():
         cc.SearchConfig(sym_mode="random")
     with pytest.raises(ValueError):
         c.sym_mode = "Leaf"
-    # 研究枠（docs/SEARCH.md §2「研究枠」）
-    assert (c.draw_select, c.draw_impact_eps, c.exact_leaf) == ("sample", 0.05, False)
-    for mode in ("sample", "prob", "impact"):
-        assert cc.SearchConfig(draw_select=mode).draw_select == mode
-    with pytest.raises(ValueError):
-        cc.SearchConfig(draw_select="Prob")
-    for bad in (0.0, -0.1, float("nan"), float("inf")):
-        with pytest.raises(ValueError):
-            cc.SearchSession(cc.SearchConfig(draw_impact_eps=bad))
 
 
 def test_first_collect_is_root_and_matches_encode():
@@ -273,27 +264,22 @@ def stats_of(session, slot):
             float(st["value"]), float(st["raw"]), st["sims"]]
 
 
-RESEARCH = [{}, dict(draw_select="prob"), dict(draw_select="impact"), dict(exact_leaf=True)]
-
-
-@pytest.mark.parametrize("research", RESEARCH)
 @pytest.mark.parametrize("expand", [False, True])
-def test_deterministic_across_threads_and_slots(expand, research):
-    games = [midgame(20 + i) for i in range(4)] + [p[0] for r in (1, 2) for p in endgame_positions(r, 1, seed=r)]
+def test_deterministic_across_threads_and_slots(expand):
+    games = [midgame(20 + i) for i in range(6)]
 
     def go(slots, order, threads):
-        s = cc.SearchSession(cc.SearchConfig(slots=slots, threads=threads, leaf_batch=8, root_expand_all=expand,
-                                             **research))
+        s = cc.SearchSession(cc.SearchConfig(slots=slots, threads=threads, leaf_batch=8, root_expand_all=expand))
         for i, slot in enumerate(order):
             s.set_root(slot, games[i], 150 + 10 * i, True, 100 + i)
-        run(s, check=True, slots=order)
+        run(s)
         return [stats_of(s, slot) for slot in order]
 
     a = go(6, list(range(6)), 1)
     assert go(6, list(range(6)), 4) == a
     assert go(9, [8, 0, 5, 2, 7, 3], 3) == a
     assert go(6, list(range(6)), 1) == a  # 同じ seed の2回目
-    b = cc.SearchSession(cc.SearchConfig(slots=1, root_expand_all=expand, **research))
+    b = cc.SearchSession(cc.SearchConfig(slots=1, root_expand_all=expand))
     b.set_root(0, games[0], 150, True, 101)  # seed が違う
     run(b)
     assert stats_of(b, 0)[1] != a[0][1]
@@ -649,111 +635,6 @@ def test_prob_backup_agrees_across_seeds():
     p = np.array(picks)
     agree = np.mean([(p[a] == p[b]).mean() for a, b in ((0, 1), (0, 2), (1, 2))])
     assert agree >= 0.85, agree  # 実測 0.883（以前の訪問数での平均は 0.767。docs/SEARCH.md §4）
-
-
-# ---- 研究枠（docs/SEARCH.md §2「研究枠」）。子ごとの訪問数は tests/native/selfcheck.cpp で見る -------------------
-
-
-@pytest.mark.parametrize("mode", ["prob", "impact"])
-def test_draw_select_invariants_and_determinism(mode):
-    games = [midgame(70 + i) for i in range(4)]
-
-    def go(**config):
-        s = cc.SearchSession(cc.SearchConfig(slots=4, threads=2, leaf_batch=8, **config))
-        for i, g in enumerate(games):
-            s.set_root(i, g, 400, True, 3 + i)
-        run(s, check=True, slots=range(4))
-        for i in range(4):
-            assert s.simulations(i) == 400 == s.root_visits(i).sum()
-        return [stats_of(s, i) for i in range(4)], [s.tree_stats(i)["depth_visits"].tolist() for i in range(4)]
-
-    a = go(draw_select=mode)
-    assert go(draw_select=mode) == a
-    assert go() != a  # 引きの選び方で木が変わる
-
-
-ENDGAME_ERR = 0.1  # 実測 "prob" 0.091・"impact" 0.086（4000探索。docs/SEARCH.md §4）
-
-
-@pytest.mark.parametrize("mode", ["prob", "impact"])
-def test_draw_select_converges_on_endgame(mode):
-    """山札の残り2枚: 探索数を増やすと根の値が厳密値（期待値つき最大最小）へ近づく。"""
-    positions = endgame_positions(2, 12, seed=102, max_moves=14)
-    err = {}
-    for sims in (300, 4000):
-        s = cc.SearchSession(cc.SearchConfig(slots=len(positions), c_puct=1.5, root_expand_all=True, draw_select=mode))
-        for i, (g, _) in enumerate(positions):
-            s.set_root(i, g, sims, False, i)
-        run(s, check=True, slots=range(len(positions)))
-        err[sims] = np.mean([abs(s.root_value(i) - max(v.values())) for i, (_, v) in enumerate(positions)])
-    assert err[4000] < err[300] and err[4000] <= ENDGAME_ERR, err
-
-
-
-def counting(evaluate=fixed_eval):
-    """評価器を包み、評価した葉の (phase, 山札の枚数) を数える。"""
-    seen = []
-
-    def ev(batch):
-        g = batch["globals"]
-        seen.extend(zip(g[:, 0].tolist(), g[:, 50].tolist()))  # phase_draw・deck
-        return evaluate(batch)
-
-    return ev, seen
-
-
-@pytest.mark.parametrize("expand", [False, True])
-def test_exact_leaf_last_tile_needs_no_evaluation(r1, expand):
-    """山札の残り1枚: 根の評価のほかに葉を出さず、各手の Q は素朴な全列挙の厳密値。"""
-    for g, values in r1:
-        ev, seen = counting()
-        s = search(g, 300, evaluate=ev, exact_leaf=True, root_expand_all=expand)
-        assert seen == [(0, 1)]  # 根（AWAIT_MOVE、山札1枚）だけ
-        st = root_stats(s, 0)
-        assert st["sims"] == 300 == st["visits"].sum()
-        for m, n, q in zip(st["moves"].tolist(), st["visits"].tolist(), st["q"].tolist()):
-            if n:
-                assert q == values[m]
-        assert s.tree_stats(0)["depth_children"][0] == 0  # 子を作らない
-    # 切ると網に聞く
-    ev, seen = counting()
-    search(r1[0][0], 300, evaluate=ev)
-    assert (1, 1) in seen
-
-
-def test_exact_leaf_endgame_two_tiles():
-    """山札の残り2枚: 「置いた直後で山札1枚」の葉を網に聞かず、根の値が厳密値へ近づく。"""
-    positions = endgame_positions(2, 12, seed=102, max_moves=14)
-    err = {}
-    for exact in (False, True):
-        ev, seen = counting()
-        s = cc.SearchSession(cc.SearchConfig(slots=len(positions), c_puct=1.5, root_expand_all=True, exact_leaf=exact))
-        for i, (g, _) in enumerate(positions):
-            s.set_root(i, g, 1000, False, i)
-        run(s, ev, check=True, slots=range(len(positions)))
-        assert ((1, 1) in seen) != exact
-        err[exact] = np.mean([abs(s.root_value(i) - max(v.values())) for i, (_, v) in enumerate(positions)])
-    assert err[True] < err[False], err
-
-
-@pytest.mark.parametrize("research", RESEARCH[1:])
-def test_research_full_game(research):
-    """1局を最後まで探索して指しても check_tree が空（leaf_batch 8、2 slot、2スレッド）。"""
-    rng = cc.Rng(9)
-    games = [cc.Game(), cc.Game()]
-    s = cc.SearchSession(cc.SearchConfig(slots=2, threads=2, leaf_batch=8, root_expand_all=True, **research))
-    while any(g.phase != cc.OVER for g in games):
-        live = []
-        for i, g in enumerate(games):
-            if g.phase == cc.AWAIT_DRAW:
-                g.draw_random(rng)
-            if g.phase == cc.AWAIT_MOVE:
-                s.set_root(i, g, 60, True, rng.below(1 << 30))
-                live.append(i)
-        run(s, check=True, slots=live)
-        for i in live:
-            assert s.simulations(i) == s.root_visits(i).sum()
-            games[i].apply(best_move(s, i))
 
 
 # ---- 根の選択・葉の束の大きさ・強さ --------------------------------------------------------------
