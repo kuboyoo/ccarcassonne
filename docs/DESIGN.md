@@ -322,13 +322,14 @@ include/ccarcassonne/           ヘッダだけのコア（tiles_generated.h、e
 src/bindings.cpp                pybind11
 python/ccarcassonne/            Python パッケージ（ucp.py は UCP の表記と棋譜）
 tests/                          pytest（tests/native/ は C++ の自己検査、tests/data/ は基準の棋譜・タイル表・UCP の表記）
-bench/                          マイクロベンチ
+bench/                          マイクロベンチ（bench_wasm.mjs は WASM）
+wasm/                           ブラウザ用の WebAssembly の C の境界・JS の包み・先方の JS エンジンとの変換（docs/WASM.md）
 ```
 
 CMake を正とし、Python の拡張は同じ CMakeLists から作る（scikit-build-core、`pyproject.toml`。pytest の設定と
 `performance` マーカーもここ）。CMake 単体（`SKBUILD` なし）では自己検査 `selfcheck` とベンチ `bench_playout`・`bench_search` を作る。
 `CCARCASSONNE_SANITIZE=ON` で ASan/UBSan、`CCARCASSONNE_TSAN=ON` で TSan の自己検査を作る。C++17、`-O3`、
-`CCARCASSONNE_NATIVE=ON` で `-march=native`（手元用）。
+`CCARCASSONNE_NATIVE=ON` で `-march=native`（手元用）。Emscripten の toolchain（`emcmake cmake`）では `wasm/` の対象だけを作る（`docs/WASM.md`）。
 
 ## 10. 性能目標（M1、1スレッド、native）
 

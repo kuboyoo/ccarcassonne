@@ -22,6 +22,7 @@
 - `docs/DESIGN.md`: エンジンの設計の正本（データ構造・API・検証・性能目標）。
 - `docs/ROADMAP.md`: 段階と進捗。作業の前後に更新する。
 - `docs/PROTOCOL.md`: UCP（手・局面 CPN・棋譜 KIFU の表記と通信）の正本。実装は `python/ccarcassonne/ucp.py`。
+- `docs/WASM.md`: ブラウザ用の WebAssembly のビルド（C の境界・JS の包み・先方の JS エンジンとの対応）の正本。実装は `wasm/`。
 
 ## 確認コマンド
 
@@ -37,6 +38,8 @@ NUMBA_CACHE_DIR=<作業用> python bench/compare_research.py engine|search|selfp
 .venv/bin/python bench/solver_endgame.py dist|diff|match                            # 終盤の読み切りの計測と直接対局（docs/SOLVER.md・docs/BENCHMARK.md）
 cmake -S . -B build/asan -DCCARCASSONNE_SANITIZE=ON && cmake --build build/asan -j && build/asan/selfcheck   # ASan/UBSan
 cmake -S . -B build/tsan -DCCARCASSONNE_TSAN=ON && cmake --build build/tsan -j && build/tsan/selfcheck 1000   # TSan
+source ~/emsdk/emsdk_env.sh && emcmake cmake -S . -B build/wasm && cmake --build build/wasm -j   # WASM（docs/WASM.md。tests/test_wasm.py が使う）
+node bench/bench_wasm.mjs build/wasm                                   # WASM のベンチ
 .venv/bin/python tools/gen_tiles.py                 # タイル表を作り直す
 .venv/bin/python tools/gen_reference_traces.py      # 基準の棋譜を作り直す（../carcassonne-research が要る）
 .venv/bin/python tools/gen_ucp_reference.py         # UCP の表記の基準データ tests/data/ucp/ を作り直す
