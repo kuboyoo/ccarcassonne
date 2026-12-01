@@ -7,3 +7,7 @@
 - 設計: [docs/DESIGN.md](docs/DESIGN.md)（観測: [docs/OBSERVATION.md](docs/OBSERVATION.md)、木探索: [docs/SEARCH.md](docs/SEARCH.md)）
 - 進捗: [docs/ROADMAP.md](docs/ROADMAP.md)
 - 開発の進め方: [AGENTS.md](AGENTS.md)
+
+## ライセンス
+
+GPL-3.0（`LICENSE`）。

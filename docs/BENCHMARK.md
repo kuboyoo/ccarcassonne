@@ -218,7 +218,7 @@ gen_moves over random-game positions (meeple 0.3): 390.9 ns/call, 75.8 moves/pos
 
 ===== Python: エンジン単体（1コア、CPU 4） =====
 [uptime]  01:04:37 up  2:22,  1 user,  load average: 3.80, 4.76, 11.10
-part=engine args={'part': 'engine', 'research': '/home/kuboyu/workspace/repos/ccarcassonne/bench/../../carcassonne-research', 'reps': 5, 'seconds': 2.0, 'positions': 12, 'sims': 2000, 'slots': 64, 'threads': 1, 'workers': 1, 'games': 8}
+part=engine args={'part': 'engine', 'research': '../carcassonne-research', 'reps': 5, 'seconds': 2.0, 'positions': 12, 'sims': 2000, 'slots': 64, 'threads': 1, 'workers': 1, 'games': 8}
 research python plies/game (1 game): 71
 rep 0 done
 rep 1 done
@@ -246,7 +246,7 @@ memory: ours snapshot() 3722 bytes (sizeof(State) in C++)
 
 ===== 探索 1コア（CPU 4） =====
 [uptime]  01:05:30 up  2:23,  1 user,  load average: 3.64, 4.58, 10.68
-part=search args={'part': 'search', 'research': '/home/kuboyu/workspace/repos/ccarcassonne/bench/../../carcassonne-research', 'reps': 3, 'seconds': 2.0, 'positions': 12, 'sims': 2000, 'slots': 64, 'threads': 1, 'workers': 1, 'games': 8}
+part=search args={'part': 'search', 'research': '../carcassonne-research', 'reps': 3, 'seconds': 2.0, 'positions': 12, 'sims': 2000, 'slots': 64, 'threads': 1, 'workers': 1, 'games': 8}
   (fmcts sims=2000 eval=champion depth=0 (linear eval only): wall 0.9s incl. position setup)
   (fmcts sims=2000 eval=champion depth=10 (self-play loop): wall 1.5s incl. position setup)
   (fmcts sims=12000 eval=champion depth=10 (README strongest): wall 1.9s incl. position setup)
@@ -274,7 +274,7 @@ per move
 
 ===== 探索 4コア（CPU 2-5、別々の物理コア） =====
 [uptime]  01:05:50 up  2:23,  1 user,  load average: 3.39, 4.46, 10.51
-part=search args={'part': 'search', 'research': '/home/kuboyu/workspace/repos/ccarcassonne/bench/../../carcassonne-research', 'reps': 3, 'seconds': 2.0, 'positions': 12, 'sims': 2000, 'slots': 64, 'threads': 4, 'workers': 4, 'games': 8}
+part=search args={'part': 'search', 'research': '../carcassonne-research', 'reps': 3, 'seconds': 2.0, 'positions': 12, 'sims': 2000, 'slots': 64, 'threads': 4, 'workers': 4, 'games': 8}
   (fmcts sims=2000 eval=champion depth=0 (linear eval only): wall 0.9s incl. position setup)
   (fmcts sims=2000 eval=champion depth=10 (self-play loop): wall 2.0s incl. position setup)
 rep 0 done
@@ -297,7 +297,7 @@ per move
 
 ===== 探索 全コア（24論理CPU、taskset なし） =====
 [uptime]  01:06:02 up  2:24,  1 user,  load average: 3.78, 4.51, 10.46
-part=search args={'part': 'search', 'research': '/home/kuboyu/workspace/repos/ccarcassonne/bench/../../carcassonne-research', 'reps': 3, 'seconds': 2.0, 'positions': 12, 'sims': 2000, 'slots': 64, 'threads': 0, 'workers': 24, 'games': 8}
+part=search args={'part': 'search', 'research': '../carcassonne-research', 'reps': 3, 'seconds': 2.0, 'positions': 12, 'sims': 2000, 'slots': 64, 'threads': 0, 'workers': 24, 'games': 8}
   (fmcts sims=2000 eval=champion depth=0 (linear eval only): wall 2.0s incl. position setup)
   (fmcts sims=2000 eval=champion depth=10 (self-play loop): wall 3.0s incl. position setup)
 rep 0 done
@@ -333,7 +333,7 @@ threads=0: 355826 simulations/s, 356003 leaves/s, 1472.0 leaves/collect, memory 
 
 ===== 自己対戦の見積もり（4コア、CPU 2-5） =====
 [uptime]  01:06:56 up  2:24,  1 user,  load average: 9.07, 6.11, 10.68
-part=selfplay args={'part': 'selfplay', 'research': '/home/kuboyu/workspace/repos/ccarcassonne/bench/../../carcassonne-research', 'reps': 3, 'seconds': 2.0, 'positions': 12, 'sims': 2000, 'slots': 64, 'threads': 4, 'workers': 4, 'games': 8}
+part=selfplay args={'part': 'selfplay', 'research': '../carcassonne-research', 'reps': 3, 'seconds': 2.0, 'positions': 12, 'sims': 2000, 'slots': 64, 'threads': 4, 'workers': 4, 'games': 8}
 research self-play 8 games (2000 sims/move, depth=10, workers=4): 10.9 s, 568 positions -> 200 games ~ 4.5 min
 ours self-play 200 games (2000 sims/move, fixed eval, no network, threads=4): 101.9 s, 14186 moves
 research self-play 8 games (2000 sims/move, depth=10, workers=4): 11.2 s, 568 positions -> 200 games ~ 4.7 min
