@@ -1,7 +1,8 @@
-// 立ち上げ用の貪欲法（docs/DESIGN.md §7）。
+// 立ち上げ用の貪欲法と、線形の評価による1手読み・乱択のプレイアウト（docs/DESIGN.md §7）。
 #pragma once
 #include <cstdint>
 #include <cstring>
+#include <limits>
 
 #include "engine.h"
 
@@ -31,6 +32,51 @@ inline uint32_t greedy_move(const State& s, Rng& rng, double epsilon, double mee
     }
   }
   return pick;
+}
+
+// 線形の評価の特徴の数（プレイヤーごと。score、projected_breakdown の [0]〜[5]、supply）。
+constexpr int LINEAR_FEATURES = 2 + BREAKDOWN;
+
+// 各合法手を置いた直後の局面（終局なら終局後）の値 Σ_k (w[0][k]·f_自分[k] + w[1][k]·f_相手[k]) が最大の手
+// （同値は gen_moves の順で先の手）と、その値。自分は置く側。AWAIT_MOVE の局面であること（docs/DESIGN.md §7）。
+inline uint32_t best_move_by(const State& s, const double w[2][LINEAR_FEATURES], double& value) {
+  uint32_t moves[MAX_MOVES];
+  const int n = gen_moves(s, moves);
+  const int me = s.player;
+  uint32_t pick = moves[0];
+  value = -std::numeric_limits<double>::infinity();
+  for (int i = 0; i < n; ++i) {
+    State c = s;
+    apply(c, moves[i]);
+    int b[2][BREAKDOWN];
+    projected_breakdown(c, b);
+    double f[2][LINEAR_FEATURES];
+    for (int p = 0; p < 2; ++p) {
+      f[p][0] = c.score[p];
+      for (int k = 0; k < BREAKDOWN; ++k) f[p][1 + k] = b[p][k];
+      f[p][LINEAR_FEATURES - 1] = c.supply[p];
+    }
+    double v = 0;
+    for (int k = 0; k < LINEAR_FEATURES; ++k) {
+      v += w[0][k] * f[me][k];
+      v += w[1][k] * f[me ^ 1][k];
+    }
+    if (i == 0 || v > value) {
+      value = v;
+      pick = moves[i];
+    }
+  }
+  return pick;
+}
+
+// 局面から乱択（引きは draw_random、手は random_move）で終局まで打ち、最終得点差（打ち始めの手番の人 − 相手）を返す。
+inline int random_playout(State s, Rng& rng) {
+  const int me = s.player;
+  while (s.phase != OVER) {
+    if (s.phase == AWAIT_DRAW) draw_random(s, rng);
+    apply(s, random_move(s, rng));
+  }
+  return s.score[me] - s.score[me ^ 1];
 }
 
 // 1局の棋譜（固定長。play_greedy_games が束へまとめる）。

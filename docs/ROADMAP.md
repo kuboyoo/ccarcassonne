@@ -107,6 +107,10 @@
   毎手の合法手・状態・観測、探索（決まった評価器と後処理つきの網、葉の束 1〜32）、読み切りが Python の binding とビット一致、
   先方の JS エンジンと乱択300局の毎手の合法手の集合・得点が一致。.wasm は約150 KB、node で乱択 約52万手/秒（native の 0.21倍）・
   探索 約9.7万探索/秒（同 0.58倍）。
+- 2026-12-02: 学習側が Heyden 2009 の Star2.5 を定点の相手として再現するための、読むだけの関数を足した（docs/DESIGN.md §5・§7）。
+  `projected_breakdown`（今終局したときの得点の内訳 [2,6]。`projected_scores` と終局処理と採点の筋を共有し、`projected_scores` は
+  遅くならない）、`best_move_by` / `best_move_by_batch`（8特徴×2人の線形の評価が最大の手。同値は先の手）、`random_playouts`
+  （乱択の終局まで n 本の最終得点差）。中盤で `projected_breakdown` 約 0.13 µs、`best_move_by` 約 10 µs（native、§10）。WASM には足していない。
 
 ## 効果測定（M3 の完了後に行う）
 

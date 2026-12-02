@@ -350,6 +350,63 @@ py::dict solve_py(const Game& g, int64_t max_ms, int threads, int64_t max_nodes,
   return d;
 }
 
+// best_move_by の重み（float64 [2, LINEAR_FEATURES]）。
+struct LinearWeights {
+  double w[2][LINEAR_FEATURES];
+  explicit LinearWeights(const Arr<double>& a) {
+    need(a.ndim() == 2 && a.shape(0) == 2 && a.shape(1) == LINEAR_FEATURES, "weights は [2, 8]");
+    std::memcpy(w, a.data(), sizeof w);
+  }
+};
+
+std::pair<uint32_t, double> best_move_by_py(const Game& g, const Arr<double>& weights) {
+  need(g.s.phase == AWAIT_MOVE, "置く局面ではない");
+  const LinearWeights lw(weights);
+  py::gil_scoped_release release;
+  double value;
+  const uint32_t m = best_move_by(g.s, lw.w, value);
+  return {m, value};
+}
+
+std::pair<Arr<uint32_t>, Arr<double>> best_move_by_batch(py::sequence games, const Arr<double>& weights, int threads) {
+  const py::ssize_t B = static_cast<py::ssize_t>(py::len(games));
+  const LinearWeights lw(weights);
+  need(threads >= 0, "threads は0以上");
+  std::vector<const State*> ptr(B);
+  for (py::ssize_t i = 0; i < B; ++i) {
+    ptr[i] = &games[i].cast<const Game&>().s;
+    need(ptr[i]->phase == AWAIT_MOVE, "置く局面ではない");
+  }
+  Arr<uint32_t> moves(B);
+  Arr<double> values(B);
+  {
+    py::gil_scoped_release release;
+    uint32_t* mv = moves.mutable_data();
+    double* val = values.mutable_data();
+    parallel_chunks(B, worker_count(threads, B, 8), [&](int64_t lo, int64_t hi, int) {
+      for (int64_t i = lo; i < hi; ++i) mv[i] = best_move_by(*ptr[i], lw.w, val[i]);
+    });
+  }
+  return {moves, values};
+}
+
+Arr<int32_t> random_playouts(const Game& g, int n, uint64_t seed, int threads) {
+  need(n >= 0, "n は0以上");
+  need(threads >= 0, "threads は0以上");
+  Arr<int32_t> out(n);
+  {
+    py::gil_scoped_release release;
+    int32_t* o = out.mutable_data();
+    parallel_chunks(n, worker_count(threads, n, 8), [&](int64_t lo, int64_t hi, int) {
+      for (int64_t i = lo; i < hi; ++i) {
+        Rng rng(seed + static_cast<uint64_t>(i));
+        o[i] = random_playout(g.s, rng);
+      }
+    });
+  }
+  return out;
+}
+
 py::dict solve_batch(py::sequence games, int64_t max_ms, int threads, int64_t max_nodes, bool exact, bool score_diff) {
   const py::ssize_t B = static_cast<py::ssize_t>(py::len(games));
   std::vector<const State*> ptr(B);
@@ -574,6 +631,10 @@ PYBIND11_MODULE(_core, m) {
       },
       py::arg("game"), py::arg("rng"), py::arg("epsilon") = 0.0, py::arg("meeple_cost") = 0.0);
 
+  m.def("best_move_by", &best_move_by_py, py::arg("game"), py::arg("weights"));
+  m.def("best_move_by_batch", &best_move_by_batch, py::arg("games"), py::arg("weights"), py::arg("threads") = 0);
+  m.def("random_playouts", &random_playouts, py::arg("game"), py::arg("n"), py::arg("seed"), py::arg("threads") = 0);
+
   m.attr("PROVEN_WIN") = static_cast<int>(SolveStatus::PROVEN_WIN);
   m.attr("PROVEN_LOSS") = static_cast<int>(SolveStatus::PROVEN_LOSS);
   m.attr("SOLVED") = static_cast<int>(SolveStatus::SOLVED);
@@ -749,6 +810,12 @@ PYBIND11_MODULE(_core, m) {
         projected_scores(g.s, out);
         return std::make_tuple(out[0], out[1]);
       })
+      .def("projected_breakdown",
+           [](const Game& g) {
+             py::array_t<int32_t> a({py::ssize_t{2}, py::ssize_t{BREAKDOWN}});
+             projected_breakdown(g.s, reinterpret_cast<int(*)[BREAKDOWN]>(a.mutable_data()));
+             return a;
+           })
       // ---- UCP（M5。docs/PROTOCOL.md §6）----
       // CPN からの復元: 開始タイルから置いた順に引いて置き直し（盤に残っているミープルだけ）、捨て札を山札から除き、
       // 得点を設定する。hand は種類・-1（引く前）・-2（終局）。

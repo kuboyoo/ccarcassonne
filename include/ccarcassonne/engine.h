@@ -10,6 +10,9 @@ namespace ccarcassonne {
 
 enum Phase : uint8_t { AWAIT_DRAW = 0, AWAIT_MOVE = 1, OVER = 2 };
 
+// 今終局したら、の得点の内訳の項目（projected_breakdown。docs/DESIGN.md §5 の表）。
+enum Breakdown { BD_CITY_TILES, BD_CITY_PENNANTS, BD_ROAD, BD_MONASTERY, BD_FIELD, BD_FARMERS_LT3, BREAKDOWN };
+
 constexpr int MAX_TILES = TOTAL_TILES;            // 72
 constexpr int MAX_NODES = TOTAL_PIECES;           // 243
 constexpr int MAX_FRONTIER = 2 * MAX_TILES + 2;   // 146（n 枚に辺で隣接する空きマスは 2n+2 以下）
@@ -258,23 +261,39 @@ inline int completed_cities(const State& s, int r) {
   return popcount(seen[0]) + popcount(seen[1]) + popcount(seen[2]) + popcount(seen[3]);
 }
 
-// 終局時（未完成として）の得点。
-inline int end_points(const State& s, int r) {
+// 終局時（未完成として）の得点を、内訳の項目（Breakdown の [0]〜[4]）ごとに add(項目, 値) で渡す。
+template <class Add>
+inline void end_parts(const State& s, int r, Add add) {
   int type, rot, p = piece_of(s, r, type, rot);
   switch (KIND[type][rot][p]) {
     case CITY:
     case ROAD: {
       int tiles, pennants;
       count_tiles(s, r, tiles, pennants);
-      return KIND[type][rot][p] == CITY ? tiles + pennants : tiles;
+      if (KIND[type][rot][p] == CITY) {
+        add(BD_CITY_TILES, tiles);
+        add(BD_CITY_PENNANTS, pennants);
+      } else {
+        add(BD_ROAD, tiles);
+      }
+      return;
     }
     case FIELD:
-      return 3 * completed_cities(s, r);
+      add(BD_FIELD, 3 * completed_cities(s, r));
+      return;
     default:
       for (int i = 0; i < s.n_mon; ++i)
-        if (s.mon_tile[i] == s.node_tile[r]) return 1 + s.mon_cnt[i];
-      return 0;
+        if (s.mon_tile[i] == s.node_tile[r]) {
+          add(BD_MONASTERY, 1 + s.mon_cnt[i]);
+          return;
+        }
   }
+}
+
+inline int end_points(const State& s, int r) {
+  int pts = 0;
+  end_parts(s, r, [&](int, int v) { pts += v; });
+  return pts;
 }
 
 // 最多の側（同数なら両者）に加点し、ミープルを返す。
@@ -471,11 +490,11 @@ inline void apply(State& s, uint32_t m) { detail::apply_impl<false>(s, m, nullpt
 // 得点の記録つき（棋譜の再生用）。
 inline void apply(State& s, uint32_t m, ScoreLog& log) { detail::apply_impl<true>(s, m, &log); }
 
-// 今終局したら、の得点。終局後は確定得点。
-inline void projected_scores(const State& s, int out[2]) {
-  out[0] = s.score[0];
-  out[1] = s.score[1];
-  if (s.phase == OVER) return;
+namespace detail {
+
+// 盤上のミープルがいる地物（終局の前は必ず未完成か草原）の代表を重複なく fn(r) へ渡す。
+template <class F>
+inline void for_each_occupied(const State& s, F fn) {
   uint16_t seen[2 * MEEPLES];
   int ns = 0;
   for (const auto& row : s.meeple_node)
@@ -486,11 +505,38 @@ inline void projected_scores(const State& s, int out[2]) {
       for (int k = 0; k < ns; ++k) dup |= seen[k] == r;
       if (dup) continue;
       seen[ns++] = static_cast<uint16_t>(r);
-      int pts = detail::end_points(s, r);
-      int m0 = s.meep[r][0], m1 = s.meep[r][1];
-      if (m0 >= m1) out[0] += pts;
-      if (m1 >= m0) out[1] += pts;
+      fn(r);
     }
+}
+
+}  // namespace detail
+
+// 今終局したら、の得点の内訳（docs/DESIGN.md §5 の表）。終局後は全部 0。
+inline void projected_breakdown(const State& s, int out[2][BREAKDOWN]) {
+  std::memset(out, 0, sizeof(int) * 2 * BREAKDOWN);
+  if (s.phase == OVER) return;
+  detail::for_each_occupied(s, [&](int r) {
+    const int m[2] = {s.meep[r][0], s.meep[r][1]};
+    detail::end_parts(s, r, [&](int item, int v) {
+      for (int p = 0; p < 2; ++p) {
+        if (m[p] >= m[p ^ 1]) out[p][item] += v;
+        if (item == BD_FIELD && v < 3 * 3) out[p][BD_FARMERS_LT3] += m[p];
+      }
+    });
+  });
+}
+
+// 今終局したら、の得点（確定得点＋内訳 [0]〜[4] の和）。終局後は確定得点。
+inline void projected_scores(const State& s, int out[2]) {
+  out[0] = s.score[0];
+  out[1] = s.score[1];
+  if (s.phase == OVER) return;
+  detail::for_each_occupied(s, [&](int r) {
+    const int pts = detail::end_points(s, r);
+    const int m0 = s.meep[r][0], m1 = s.meep[r][1];
+    if (m0 >= m1) out[0] += pts;
+    if (m1 >= m0) out[1] += pts;
+  });
 }
 
 }  // namespace ccarcassonne

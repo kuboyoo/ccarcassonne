@@ -164,8 +164,26 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
 7. 手番交代。山札が空か、残りに置ける種類がなければ、残りを捨てて終局処理（`meeple_node` の地物を得点）。
 
 `projected_scores(const State&, int out[2])` は「今終局したら」の得点（局面は変えない）。終局後は確定得点。
+`projected_breakdown(const State&, int out[2][BREAKDOWN])`（`BREAKDOWN` = 6）はその内訳で、プレイヤー p ごとに、
+いま終局したときに得る分を項目に分ける。採点の筋は1つ: 地物の終局時の得点は `detail::end_parts`（項目ごとに
+`add(項目, 値)` を呼ぶ）だけが求め、`projected_breakdown` は項目ごとに、`projected_scores` と終局処理の `finish` は
+`end_points`（`end_parts` の値の和）で足す。盤上のミープルの地物を重複なく集める走査も `detail::for_each_occupied` の1つ。
+`projected_scores` が内訳の配列を作らないのは、探索・読み切り・観測が呼ぶので速さを落とさないため（§10 の計測）。
 
-- 未完成の地物（終局時・`projected_scores`）は、`meeple_node` から地物の代表を重複なく集めて数える。草原は
+| 添字 | 名前 | 数え方（盤上のミープルがいる地物を代表で重複なく。最多の側、同数なら両者に入れる。[5] だけは別） |
+|---|---|---|
+| 0 | `BD_CITY_TILES` | 未完成の都市のタイルの数（相異なるタイル。1枚で2断片でも1） |
+| 1 | `BD_CITY_PENNANTS` | 未完成の都市の盾の数 |
+| 2 | `BD_ROAD` | 未完成の道の点（タイルの数） |
+| 3 | `BD_MONASTERY` | 未完成の修道院の点（1＋周囲のタイルの数） |
+| 4 | `BD_FIELD` | 草原の点（3 × 接する完成都市の数） |
+| 5 | `BD_FARMERS_LT3` | 接する完成都市が3未満の草原にいる p のミープルの数（最多かどうかに関係なく、p のミープル1個 = 1） |
+
+- 不変条件: `score[p] + out[p][0] + … + out[p][4] == projected_scores[p]`（どの局面でも）。
+- 盤上のミープルは必ず未完成の都市・道・修道院か草原にいる（完成した都市・道・修道院は着手の中で得点してミープルを返す）。
+  終局処理は残りの地物の得点を `score` に足してミープルを全部返すので、終局後の内訳は全部 0。
+
+- 未完成の地物（終局時・`projected_breakdown`）は、`meeple_node` から地物の代表を重複なく集めて数える。草原は
   ノードごとの `CITY_ADJ` から都市の代表を重複なく集め、`open == 0` のものを数える。
 - 乱数 `Rng` は splitmix64。範囲の一様整数は 64bit 乗算の上位（偏りは 2^-64 程度で無視する）。
 
@@ -232,6 +250,16 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
   `build_kifu_text(kifu) -> str`、`parse_kifu_text(text) -> Kifu`、`replay_kifu(kifu) -> Game`（再生して結果を照合し、
   最後の局面を返す。読み書きの両方が使う）、`kifus_from_bundle(games) -> list[Kifu]`、`bundle_from_kifus(kifus) -> dict`
 
+### Python binding（定点の相手の評価関数用に足したもの）
+
+学習側が手作りの評価関数つきの探索（Heyden 2009 の Star2.5）を Python で再現するための、読むだけの関数。仕様は §5（内訳）と §7（`best_move_by`）。
+
+- `Game.projected_breakdown() -> int32[2, 6]`
+- `best_move_by(game, weights) -> (move, value)`、`best_move_by_batch(games, weights, threads=0) -> (moves uint32[n], values float64[n])`
+  （`weights` は float64 [2, 8]。GIL 解放。batch は局面ごとに並列で、どの局面も AWAIT_MOVE であること）
+- `random_playouts(game, n, seed, threads=0) -> int32[n]`（乱択の終局まで n 本。最終得点差は呼んだ局面の手番の人 − 相手。
+  局面は変えない。終局の局面なら確定の差。i 本目は `Rng(seed + i)` で、引きは `draw_random`・手は `random_move`。スレッド数に依らない。GIL 解放）
+
 ## 6. 検証
 
 1. **タイル表**: 生成した表が、carcassonne-research の `tiles.py` から書き出した基準（`tests/data/variants_reference.json`）と一致。
@@ -265,6 +293,12 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
 10. **終盤の読み切り（M4）**: `docs/SOLVER.md`「検証」。自己検査は乱択の終盤の読み切り（スレッド数・枝刈りの有無で
    ビット一致、証明と厳密値の整合）も回す。
 11. **UCP の表記と棋譜（M5）**: `docs/PROTOCOL.md` §6。
+12. **終局の採点の内訳と線形の評価**（`tests/test_linear.py`）: 乱択と貪欲法の対局の全局面（引く前・置く前・終局）で
+   不変条件、テスト側の独立実装（盤全体の Union-Find と `meeples()`）との内訳の全要素一致、手書きの場面（未完成の都市の
+   タイルと盾、同数の道、修道院、草原と [5]）。`best_move_by` は Python で同じ式を全合法手に回した結果と値・手（同値の
+   選び方を含む）がビット一致し、`best_move_by_batch` は1局面ずつと一致。`projected_scores` の差の重みで `greedy_move`
+   （費用0）と同じ値の手を選ぶ（最大が1手なら同じ手）。`random_playouts` は Python で同じ乱数で打った結果と一致し、
+   スレッド数に依らない。
 
 ## 7. 観測と方策の添字（M2）
 
@@ -288,6 +322,14 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
   - epsilon の判定は `rng.next()` の上位53bit を [0,1) の実数にして比べる（epsilon = 0 なら乱数を使わない）。
   - `play_greedy_games` の引きは `draw_random`（捨てつき）で、捨ても記録する（手ごとに種類の昇順）。局 i の乱数は
     `Rng(seed)` の i 番目の出力を種にする（スレッド数に依らず同じ棋譜）。
+- 線形の評価による1手読み: `best_move_by(state, w[2][LINEAR_FEATURES], value)`（`LINEAR_FEATURES` = 8、`greedy.h`）。
+  AWAIT_MOVE の局面で、各合法手を置いた直後の局面（置いて終局になる手は終局後の局面）の特徴の線形結合が最大の手を返す。
+  - 特徴はプレイヤーごとに8個: f = [`score`, `projected_breakdown` の [0]〜[5], `supply`]。
+  - 値 = Σ_{k=0..7} (w[0][k]·f_自分[k] + w[1][k]·f_相手[k])（自分は置く側＝置く前の手番の人。0 から始めて k の昇順に、各 k で
+    自分・相手の順に double で足す。ISO の C++17 で積和を FMA にまとめないので、Python で同じ順に足した値とビット一致する）。
+  - 同値は `gen_moves` の順で先の手（乱数を使わない）。
+  - w = [[1,1,1,1,1,1,0,0],[−1,−1,−1,−1,−1,−1,0,0]] は「確定得点＋内訳 [0]〜[4] の和の差」＝ `projected_scores` の差で、
+    `greedy_move(epsilon=0, meeple_cost=0)` と同じ値の手を選ぶ（同値の選び方だけが違う。貪欲法は乱択、こちらは先の手）。
 
 ## 8. 木探索（M3）
 
@@ -366,3 +408,16 @@ carcassonne-research との比較（Python 版・Numba 版・探索）は `docs/
 - 貪欲法の meeple_cost（各200局の自己対局、`play_greedy_games`。費用を max(0, …) で切っていた当時の定義）: 手持ち0で迎える手番の割合は 費用0 で62%、
   0.5 で57.5%、1.0 で53%、3.0 で14%。費用0 の貪欲法との対局（1000局、先後半々）の勝率は 0.25 で54.4%、
   0.5 で54.4%、1.0 で55.6%、2.0 で60.6%。
+
+### 終局の採点の内訳と線形の評価の計測（2026-12-02、24コア。ほかのジョブで負荷平均 8〜20 と揺れていた）
+
+- `projected_scores` の前後（`detail::end_parts` で筋を共有する前の 8d74094 と後。乱択の途中局面 1,024 個を回す固定量の計測を同じ CPU に
+  固定して交互に、各回の最小）: portable の `-O3`（Python の拡張と同じ）で中央値 376 → 379 ns（組ごとの比の中央値 1.008）、
+  `-march=native` で 323 → 316 ns（同 0.976）。揺れの範囲で、遅くなっていない。最初に試した「内訳の配列を作って足す」形と
+  「項目と値を返す」形は portable で 3〜4% 遅かったので、項目ごとに `add` を呼ぶ形にした。
+- `bench_playout`（native、中盤＝乱択30手の後の 256 局面、合法手は平均 30.4、負荷平均 20 で6回の最小）: `projected_scores` 135 ns、
+  `projected_breakdown` 134 ns、`best_move_by` 10.2 µs/局面（合法手1つあたり約 0.34 µs。大半は手ごとの複製・`apply`・内訳）。
+- Python から（`pytest -m performance -k linear`、portable、中盤＝貪欲法 epsilon 0.3 の30手の後の 256 局面、負荷平均 8〜20）:
+  `Game.projected_breakdown()` 0.43〜0.83 µs/回（numpy の配列を作る分）、`projected_scores()` 0.31〜0.50 µs/回、`best_move_by` 12〜19 µs/回、
+  `best_move_by_batch`（1スレッド）11〜17 µs/局面、`random_playouts`（1スレッド）4.3〜6.4万本/秒。
+

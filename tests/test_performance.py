@@ -139,3 +139,17 @@ def test_solver_speed():
                 ms = [cc.solve(g, 3000, threads, exact=exact, score_diff=False)["elapsed_ms"] for g in ps]
                 print(f"\nsolve r={r} {'win' if exact else 'proof'} threads={threads}: "
                       f"median {np.median(ms):.1f} ms, 90% {np.percentile(ms, 90):.1f} ms, max {max(ms):.1f} ms")
+
+
+def test_linear_eval_speed():
+    states = _midgame_states(256)
+    w = [[1, 1, 1, 1, 1, 1, 0, 0], [-1, -1, -1, -1, -1, -1, 0, 0]]
+    pb = _rate(lambda: [g.projected_breakdown() for g in states], len(states))
+    ps = _rate(lambda: [g.projected_scores() for g in states], len(states))
+    one = _rate(lambda: [cc.best_move_by(g, w) for g in states], len(states))
+    batch = _rate(lambda: cc.best_move_by_batch(states, w, threads=1), len(states))
+    po = _rate(lambda: cc.random_playouts(states[0], 1000, seed=1, threads=1), 1000)
+    print(f"\nprojected_breakdown {1e6 / pb:.2f} us/call, projected_scores {1e6 / ps:.2f} us/call (python), "
+          f"best_move_by {1e6 / one:.1f} us/call, best_move_by_batch(threads=1) {1e6 / batch:.1f} us/position, "
+          f"random_playouts(threads=1) {po:.0f} playouts/s")
+    assert pb > 0 and one > 0
