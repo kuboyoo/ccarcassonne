@@ -14,9 +14,9 @@ REMAINING_OFFSET = 16
 
 
 def terminal(g, me):
+    """終局の値 (勝ち 1・負け 0, 得点差)（me から見る。同点は後手の勝ち）。"""
     s = g.scores
-    d = s[me] - s[1 - me]
-    return (Fraction(1) if d > 0 else Fraction(1, 2) if d == 0 else Fraction(0), Fraction(d))
+    return (Fraction(int(g.winner() == me)), Fraction(s[me] - s[1 - me]))
 
 
 def after(g, m):

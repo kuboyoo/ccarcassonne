@@ -124,10 +124,7 @@ inline uint32_t common_draw(uint64_t key, int d, int j, int purpose, uint32_t to
 }
 
 // 終局の値（その局面の手番側から見た値）。
-inline float terminal_value(const State& s) {
-  const int me = s.player, a = s.score[me], b = s.score[me ^ 1];
-  return a > b ? 1.0f : a < b ? -1.0f : 0.0f;
-}
+inline float terminal_value(const State& s) { return winner(s) == s.player ? 1.0f : -1.0f; }
 
 }  // namespace search_detail
 

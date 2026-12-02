@@ -152,11 +152,11 @@ def cmd_match(a):
                 m = int(b["best_move"][k])
                 stats["changed"] += m != fallback
                 g.apply(m)
-    pts = np.array([1.0 if (d := g.scores[s] - g.scores[1 - s]) > 0 else 0.5 if d == 0 else 0.0 for g, s in zip(games, solver_seat)])
+    pts = np.array([float(g.winner() == s) for g, s in zip(games, solver_seat)])  # 同点は後手の勝ち（docs/RULES.md「勝敗」）
     pair = pts.reshape(pairs, 2).mean(axis=1)
     se = pair.std(ddof=1) / math.sqrt(pairs)
     differ = sum(games[2 * p].scores != games[2 * p + 1].scores for p in range(pairs))
-    print(f"R={R}: 読み切り側の得点率 {pts.mean():.4f} ± {se:.4f}（seed の組ごとの標準誤差、{n}局）  "
+    print(f"R={R}: 読み切り側の勝率 {pts.mean():.4f} ± {se:.4f}（seed の組ごとの標準誤差、{n}局）  "
           f"読み切りで指した手 {stats['solved']}（その局面で貪欲法が選んだ手と違う {stats['changed']}）、TIMEOUT {stats['timeout']}、"
           f"先後で結果の違う組 {differ}/{pairs}  wall {time.time() - t0:.0f}s  {uptime()}", flush=True)
 

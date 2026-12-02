@@ -54,8 +54,8 @@ class Discard(Exception):
 
 
 def outcome(g, player):
-    s = g.scores
-    return float(np.sign(s[player] - s[1 - player]))
+    """終局の値（player から見て勝ち +1・負け −1）。"""
+    return 1.0 if g.winner() == player else -1.0
 
 
 def exact_moves(g):
@@ -110,7 +110,7 @@ def endgame_positions(r, count, seed, max_moves=10**9, keep=lambda values: True)
 
 
 def play_match(n_games, seed, players, simulations=200):
-    """先後半々で n_games 局打ち、players[0] 側の (勝ち, 引き分け, 負け) を返す。
+    """先後半々で n_games 局打ち、players[0] 側の (勝ち, 負け) を返す。
 
     players[k] は "greedy"（meeple_cost=0）・"random"（全合法手から一様）・SearchConfig の dict。探索側は最多訪問の手を指す。
     局 i は players[0] が席 i % 2。探索の側は局ごとの slot を使う（局数ぶんの slot）。
@@ -141,8 +141,5 @@ def play_match(n_games, seed, players, simulations=200):
             for i in s.apply(*fixed_eval(batch)).tolist():
                 games[i].apply(best_move(s, i))
                 rooted[k][i] = False
-    res = [0, 0, 0]
-    for i, g in enumerate(games):
-        me = seat_of[0][i]
-        res[1 - int(outcome(g, me))] += 1
-    return tuple(res)
+    wins = sum(g.winner() == seat_of[0][i] for i, g in enumerate(games))
+    return wins, n_games - wins

@@ -9,6 +9,7 @@ from ._core import (
     OVER,
     PROVEN_LOSS,
     PROVEN_WIN,
+    RULES_VERSION,
     SOLVED,
     START_TYPE,
     TIMEOUT,
@@ -34,6 +35,7 @@ from ._core import (
     transform_move,
     transform_type,
     unpack_move,
+    winners,
 )
 from .ucp import (
     Kifu,
@@ -61,6 +63,7 @@ __all__ = [
     "OVER",
     "PROVEN_LOSS",
     "PROVEN_WIN",
+    "RULES_VERSION",
     "SOLVED",
     "START_TYPE",
     "TIMEOUT",
@@ -86,6 +89,7 @@ __all__ = [
     "transform_move",
     "transform_type",
     "unpack_move",
+    "winners",
     "Kifu",
     "KifuMove",
     "bundle_from_kifus",

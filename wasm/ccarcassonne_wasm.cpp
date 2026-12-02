@@ -142,6 +142,7 @@ EMSCRIPTEN_KEEPALIVE const char* cc_fingerprint() {
   return fp.c_str();
 }
 EMSCRIPTEN_KEEPALIVE int cc_observation_version() { return OBSERVATION_VERSION; }
+EMSCRIPTEN_KEEPALIVE int cc_rules_version() { return RULES_VERSION; }
 EMSCRIPTEN_KEEPALIVE int cc_num_rot(int type) { return type_ok(type) ? NUM_ROT[type] : fail("種類の番号が範囲外"); }
 EMSCRIPTEN_KEEPALIVE int cc_type_count(int type) { return type_ok(type) ? TYPE_COUNT[type] : fail("種類の番号が範囲外"); }
 EMSCRIPTEN_KEEPALIVE int cc_slot_of_piece(int type, int rot, int piece) {
@@ -193,6 +194,11 @@ EMSCRIPTEN_KEEPALIVE const int32_t* cc_game_info(const State* g) {
   std::copy(head, head + 10, g_info);
   std::copy(g->remaining, g->remaining + NUM_TYPES, g_info + 10);
   return g_info;
+}
+
+EMSCRIPTEN_KEEPALIVE int cc_game_winner(const State* g) {
+  if (g->phase != OVER) return fail("終局していない");
+  return winner(*g);
 }
 
 EMSCRIPTEN_KEEPALIVE int cc_game_tiles(const State* g) {

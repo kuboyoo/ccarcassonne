@@ -92,6 +92,8 @@ def point(g, sym: int) -> dict:
     legal = g.legal_moves() if g.phase == cc.AWAIT_MOVE else np.zeros(0, np.uint32)
     out["n_legal"] = len(legal)
     out["legal"] = sha(legal.astype(np.uint32))
+    if g.phase == cc.OVER:
+        out["winner"] = g.winner()
     if g.phase != cc.OVER:
         n = int(cc.encode([g], np.array([sym]), 4096)["n_tokens"][0])
         t = -(-n // MULTIPLE) * MULTIPLE
@@ -174,6 +176,7 @@ def test_replay_matches_native():
     out = node("replay", games=games)
     assert out["fingerprint"] == cc.OBSERVATION_FINGERPRINT
     assert out["version"] == cc.OBSERVATION_VERSION
+    assert out["rules_version"] == cc.RULES_VERSION
     n_points = 0
     for seed, (turns, got) in enumerate(zip(games, out["games"])):
         want = replay_points(turns)

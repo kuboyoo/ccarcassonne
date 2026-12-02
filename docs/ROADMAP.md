@@ -111,6 +111,7 @@
   `projected_breakdown`（今終局したときの得点の内訳 [2,6]。`projected_scores` と終局処理と採点の筋を共有し、`projected_scores` は
   遅くならない）、`best_move_by` / `best_move_by_batch`（8特徴×2人の線形の評価が最大の手。同値は先の手）、`random_playouts`
   （乱択の終局まで n 本の最終得点差）。中盤で `projected_breakdown` 約 0.13 µs、`best_move_by` 約 10 µs（native、§10）。WASM には足していない。
+- 2026-12-03: 勝敗の規則を「同点は後手（player 1）の勝ち」に変えた（ユーザーの指示。docs/RULES.md「勝敗」、規則の版 `RULES_VERSION` = 2）。勝者は `winner` の1か所で決め、探索の終局の値は ±1 だけ、読み切りの W は勝ち 1・負け 0、KIFU の `DRAW` を消した。過去の得点率の実測は旧規則（引き分け 0.5）での値。
 
 ## 効果測定（M3 の完了後に行う）
 

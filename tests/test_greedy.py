@@ -79,8 +79,7 @@ def test_greedy_beats_random():
             else:
                 legal = g.legal_moves()
                 g.apply(int(legal[rng.below(len(legal))]))
-        s = g.scores
-        wins += s[greedy_seat] > s[1 - greedy_seat]
+        wins += g.winner() == greedy_seat
     assert wins >= 90, wins
 
 
@@ -118,8 +117,7 @@ def test_cost_keeps_meeples():
 
 
 def seat_wins(b, seat: int) -> int:
-    fs = b["final_scores"]
-    return int((fs[:, seat] > fs[:, 1 - seat]).sum())
+    return int((cc.winners(b["final_scores"]) == seat).sum())
 
 
 def test_per_seat_parameters():

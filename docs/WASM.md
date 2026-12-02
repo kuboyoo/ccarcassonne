@@ -13,7 +13,7 @@ emcmake cmake -S . -B build/wasm && cmake --build build/wasm -j
 
 - 成果物（`build/wasm/`、コミットしない）: `ccarcassonne_core.mjs`（MODULARIZE した ES モジュール）・`ccarcassonne_core.wasm`・
   包みの `ccarcassonne.mjs`・先方の JS エンジンとの変換 `research.mjs`（後の2つは `wasm/` の写し）。ページへはこの4つを置く。
-- 大きさ（2026-11-30）: `ccarcassonne_core.wasm` 152,665 バイト、`ccarcassonne_core.mjs` 約 9.9 KB。
+- 大きさ（2026-12-03）: `ccarcassonne_core.wasm` 152,979 バイト、`ccarcassonne_core.mjs` 約 9.9 KB。
 - 対象は Emscripten の toolchain で `emcmake cmake` したときだけ作る（`CMakeLists.txt` の `if(EMSCRIPTEN)`）。通常のビルド・
   Python の拡張には影響しない。
 - `-O3`、pthread なし（SharedArrayBuffer が使えない前提）、`ALLOW_MEMORY_GROWTH`、`FILESYSTEM=0`、`ENVIRONMENT=web,worker,node`。
@@ -37,6 +37,7 @@ emcmake cmake -S . -B build/wasm && cmake --build build/wasm -j
 |---|---|
 | `const char* cc_last_error()` | 直前の失敗の理由 |
 | `const char* cc_fingerprint()`・`int cc_observation_version()` | 観測の fingerprint（16進16桁）と版。Python の `OBSERVATION_FINGERPRINT`・`OBSERVATION_VERSION` と同じ |
+| `int cc_rules_version()` | 規則の版（`docs/RULES.md`「勝敗」。Python の `RULES_VERSION` と同じ） |
 | `int cc_num_rot(type)`・`int cc_type_count(type)` | 種類の回転の数（1・2・4）と枚数 |
 | `int cc_slot_of_piece(type, rot, piece)`・`int cc_piece_of_slot(type, rot, slot)` | 断片の番号と slot の対応（`SLOT`・`SLOT_PIECE`。無効は −1） |
 
@@ -49,6 +50,7 @@ emcmake cmake -S . -B build/wasm && cmake --build build/wasm -j
 | `int cc_game_legal(g)` | 合法手の数。手は `cc_out_u32()` に `gen_moves` の順（＝ Python の `legal_moves()`）。AWAIT_MOVE でなければ 0 |
 | `int cc_game_apply(g, move)` | 検証つきの着手（Python の `apply`）。0、不正なら −1 |
 | `const int32_t* cc_game_info(g)` | 34要素: phase・player・cur_type・score[2]・supply[2]・projected[2]・n_tiles・remaining[24]。終局後の score が最終得点（projected も同じ） |
+| `int cc_game_winner(g)` | 勝者 0・1（`winner`。同点は後手の 1）。終局でなければ −1 |
 | `int cc_game_tiles(g)` | 置いたタイルの数 n。`cc_out_i32()` に [n,4] の x・y・type・rot（置いた順。Python の `tiles()`） |
 | `int cc_game_meeples(g)` | 盤上のミープルの数 n。`cc_out_i32()` に [n,4] の player・x・y・slot（Python の `meeples()`） |
 
@@ -139,6 +141,7 @@ g.drawRandom(Math.random);                    // 山札の残りから一様に�
 g.legalMoves();                               // Uint32Array（写し）
 g.apply(move);  g.info();                     // {phase, player, curType, scores, supply, projected, nTiles, remaining}
 g.tiles(); g.meeples();                       // Int32Array [n*4]（写し）
+g.winner();                                   // 終局の勝者 0・1（同点は後手の 1。終局でなければ例外）。cc.rulesVersion は規則の版
 
 const obs = new cc.Observer();                // 探索なしで網だけで指す用
 const b = obs.encode(g, sym, 32);             // {n, t, tokens, coords, nTokens, globals, legalIds, legalOffsets, ...}（view）
@@ -215,7 +218,7 @@ node の側は `tests/wasm/driver.mjs`（JSON を受けて JSON を返す）。
 - native とビット一致: 乱択の300局（Python の `Rng` で引きと手を決め、同じ手順を WASM で再生）の毎手で、合法手の列・
   `cc_game_info`（得点・手持ち・予測得点・残り）・置いたタイルとミープル・観測の全配列（AWAIT_MOVE と AWAIT_DRAW の両方、
   sym は手ごとに変える。tokens・coords・n_tokens・globals・legal_ids・legal_offsets）が Python の binding と一致（観測は
-  バイト列のハッシュで比べる）。fingerprint も一致。
+  バイト列のハッシュで比べる）。fingerprint・規則の版、終局の勝者（`winner`）も一致。
 - 探索: 決まった評価器（一様な事前確率と、価値 = clamp((globals[55] − globals[56]) / 32, −1, 1)。float32 で JS と Python が
   同じ値になる）で、いくつかの局面・設定（雑音・根の全展開・sym_mode の3つ・葉の束 1・8・16・32・負の fpu・全項目を既定から変えた設定・2 slot、200〜800探索）の根の統計
   （手・訪問数・Q・事前確率・根の値・探索数・最善手）が Python の `SearchSession` とビット一致。

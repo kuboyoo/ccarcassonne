@@ -321,17 +321,34 @@ def test_kifu_from_cpn_and_ongoing():
         cc.bundle_from_kifus([k])
 
 
+def test_tie_is_p1_win():
+    """同点の局の Result は P1_WIN。DRAW は書式の誤り。"""
+    b = cc.play_greedy_games(300, seed=5, epsilon=0.3)
+    ties = [i for i, (s0, s1) in enumerate(b["final_scores"].tolist()) if s0 == s1]
+    assert ties
+    kifus = cc.kifus_from_bundle(b)
+    for i in ties:
+        k = kifus[i]
+        assert k.result == "P1_WIN"
+        text = cc.build_kifu_text(k)
+        assert cc.parse_kifu_text(text) == k
+        for bad in ("DRAW", "P0_WIN", "DRAW TIME"):
+            with pytest.raises(ValueError):
+                cc.parse_kifu_text(text.replace("Result: P1_WIN", f"Result: {bad}"))
+
+
 def test_bad_kifu():
     k = _greedy_kifus(1, 4)[0]
     text = cc.build_kifu_text(k)
     s0, s1 = k.final_scores
-    winner = "P0_WIN" if s0 > s1 else "P1_WIN" if s1 > s0 else "DRAW"
-    other = "DRAW" if winner != "DRAW" else "P0_WIN"
+    winner = f"P{cc.replay_kifu(k).winner()}_WIN"
+    other = "P1_WIN" if winner == "P0_WIN" else "P0_WIN"
     bad = [
         text.replace("Format: Carcassonne KIFU v1.0", "Format: Carcassonne KIFU v0.9"),
         text.replace("Players: 2", "Players: 3"),
         text.replace(f"FinalScores: P0={s0}", f"FinalScores: P0={s0 + 1}"),
         text.replace(f"Result: {winner}", f"Result: {other}"),
+        text.replace(f"Result: {winner}", "Result: DRAW"),  # 引き分けはない（docs/RULES.md「勝敗」）
         text.replace(f"Result: {winner}", "Result: ONGOING"),
         text.replace(f"Result: {winner}", f"Result: {winner} TIME"),
         text.replace(f"TotalMoves: {len(k.moves)}", f"TotalMoves: {len(k.moves) + 1}"),

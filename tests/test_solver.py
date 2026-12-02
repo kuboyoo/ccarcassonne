@@ -103,7 +103,7 @@ def test_last_move_is_best_final_diff(r0):
         top = max(diffs.values())
         assert res["expected_score_diff"] == top
         assert diffs[res["best_move"]] == top
-        assert res["win_prob"] == (1.0 if top > 0 else 0.5 if top == 0 else 0.0)
+        assert res["win_prob"] == (1.0 if after(g, res["best_move"]).winner() == me else 0.0)
 
 
 def test_restricted_root_moves(r1):

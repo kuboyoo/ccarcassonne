@@ -207,8 +207,7 @@ def test_terminal_only_search_finishes_in_collect(r0):
 def test_last_move_sign(r0):
     """最後の1手: 勝つ手の Q は +1 で訪問が集まる。各手の Q は終局の厳密な値。
 
-    一様な事前確率と FPU では、根の値が負のとき引き分けの手が未訪問の手より先に選ばれ続け、既定の c_puct では
-    勝つ手に届かないので、根の全展開で全部の手を1回ずつ訪れる。
+    一様な事前確率と FPU では、既定の c_puct で勝つ手に届かないことがあるので、根の全展開で全部の手を1回ずつ訪れる。
     """
     for g, values in r0:
         s = search(g, 2000, root_expand_all=True)
@@ -682,13 +681,13 @@ def test_leaf_batch_agreement(spread_positions):
 
 def test_leaf_batch_strength_similar():
     # 実測（208局）で leaf_batch 1 の得点率 0.63。大負けしないことだけを見る
-    w, d, l = play_match(16, seed=3, players=[dict(leaf_batch=1, **WIDE), dict(leaf_batch=32, **WIDE)], simulations=200)
-    assert 2 <= w + d / 2 <= 14, (w, d, l)
+    w, l = play_match(16, seed=3, players=[dict(leaf_batch=1, **WIDE), dict(leaf_batch=32, **WIDE)], simulations=200)
+    assert 2 <= w <= 14, (w, l)
 
 
 def test_search_beats_random():
-    w, d, l = play_match(8, seed=1, players=[dict(leaf_batch=8), "random"], simulations=64)
-    assert w >= 7, (w, d, l)
+    w, l = play_match(8, seed=1, players=[dict(leaf_batch=8), "random"], simulations=64)
+    assert w >= 7, (w, l)
 
 
 # ---- メモリ ------------------------------------------------------------------------------------

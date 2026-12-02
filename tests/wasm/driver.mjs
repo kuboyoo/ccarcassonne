@@ -63,6 +63,7 @@ function point(g, sym) {
   const legal = g.legalMoves();
   out.n_legal = legal.length;
   out.legal = sha(legal);
+  if (g.phase === 2) out.winner = g.winner();
   if (g.phase !== 2) {
     const b = obs.encode(g, sym, 32);
     out.t = b.t;
@@ -78,6 +79,7 @@ const commands = {
     return {
       fingerprint: cc.fingerprint,
       version: cc.observationVersion,
+      rules_version: cc.rulesVersion,
       games: games.map((turns) => {
         const g = new cc.Game(), pts = [];
         for (const { d, m } of turns) {

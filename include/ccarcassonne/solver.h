@@ -105,9 +105,11 @@ struct Worker {
     big = 2 * dmax * fact[deck] + 1;
   }
   int64_t lo(int n) const { return -dmax * fact[n]; }
-  int64_t hi(int n) const { return fact[n] * (2 * big + dmax); }
-  // 終局の得点差 d（me から見る）の、山札 0 枚での値。
-  int64_t final_u(int64_t d) const { return (d > 0 ? 2 : d == 0 ? 1 : 0) * big + (dmax ? d : 0); }
+  int64_t hi(int n) const { return fact[n] * (big + dmax); }
+  // 終局の得点差 d（me から見る）の勝者。
+  int winner_of(int64_t d) const { return winner_by_margin(me == 0 ? d : -d); }
+  // 終局の得点差 d（me から見る）の、山札 0 枚での値（W は勝ち 1・負け 0）。
+  int64_t final_u(int64_t d) const { return (winner_of(d) == me ? big : 0) + (dmax ? d : 0); }
   int64_t terminal_u(const State& s) const { return fact[s.n_remaining] * final_u(s.score[me] - s.score[me ^ 1]); }
 
   // 深さ k の局面の合法手を並べて keys(k) に入れ、数を返す。
@@ -144,7 +146,7 @@ struct Worker {
   // ---- 証明: target の必勝か ----
   bool prove(int k, int target) {
     State& s = st[k];
-    if (s.phase == OVER) return s.score[target] > s.score[target ^ 1];
+    if (s.phase == OVER) return winner(s) == target;
     if (s.phase == AWAIT_DRAW) {
       const uint32_t mask = placeable_mask(s);
       for (int t = 0; t < NUM_TYPES; ++t) {
@@ -161,9 +163,8 @@ struct Worker {
       return true;
     }
     const bool mine = s.player == target;
-    const int64_t sign = target == me ? 1 : -1;
     if (s.n_remaining == 0)  // target の手番なら勝てば十分、相手の手番なら target が勝たない手が1つあれば十分
-      return last_move_diff(k, [&](int64_t d) { return (sign * d > 0) == mine; }) * sign > 0;
+      return winner_of(last_move_diff(k, [&](int64_t d) { return (winner_of(d) == target) == mine; })) == target;
     // target の手番は勝つ手を早く見つけるために並べ替える。相手の手番は勝たれない手を探すのも同じ並べ替えが効く
     const int n = ordered_moves(k);
     for (int i = 0; i < n; ++i) {
@@ -378,7 +379,7 @@ inline SolveResult solve(const State& root, const SolveConfig& cfg) {
 
   const int64_t fr = w0.fact[deck];
   int bi = win ? found.load() : 0;
-  int64_t wnum = win ? 2 * fr : 0;  // 勝つ確率の分子（分母 2·r!）
+  int64_t wnum = win ? fr : 0;  // 勝つ確率の分子（分母 r!）
   if (!win && !loss) {
     if (!cfg.exact) {
       res.status = SolveStatus::UNPROVEN;
@@ -390,9 +391,9 @@ inline SolveResult solve(const State& root, const SolveConfig& cfg) {
     bi = best_index(val);
     wnum = val[bi];
   }
-  res.status = wnum == 2 * fr ? SolveStatus::PROVEN_WIN : wnum == 0 ? SolveStatus::PROVEN_LOSS : SolveStatus::SOLVED;
+  res.status = wnum == fr ? SolveStatus::PROVEN_WIN : wnum == 0 ? SolveStatus::PROVEN_LOSS : SolveStatus::SOLVED;
   res.best_move = order[bi];
-  res.win_prob = static_cast<double>(wnum) / static_cast<double>(2 * fr);
+  res.win_prob = static_cast<double>(wnum) / static_cast<double>(fr);
   if (!cfg.exact || !cfg.score_diff) return finish(res);
 
   // 4. 同値の選び分け（辞書式。W が最善に届かない手は窓の下限で打ち切る）

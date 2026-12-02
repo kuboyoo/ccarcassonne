@@ -600,6 +600,18 @@ PYBIND11_MODULE(_core, m) {
   m.attr("NUM_TYPES") = NUM_TYPES;
   m.attr("START_TYPE") = START_TYPE;
   m.attr("OBSERVATION_VERSION") = OBSERVATION_VERSION;
+  m.attr("RULES_VERSION") = RULES_VERSION;
+  m.def(
+      "winners",
+      [](const Arr<int32_t>& final_scores) {
+        need(final_scores.ndim() == 2 && final_scores.shape(1) == 2, "final_scores は [G,2]");
+        const py::ssize_t n = final_scores.shape(0);
+        py::array_t<int8_t> out(n);
+        auto f = final_scores.unchecked<2>();
+        for (py::ssize_t i = 0; i < n; ++i) out.mutable_data()[i] = static_cast<int8_t>(winner_by_margin(f(i, 0) - f(i, 1)));
+        return out;
+      },
+      py::arg("final_scores"));
   m.attr("OBSERVATION_FINGERPRINT") = observation_fingerprint();
 
   m.def("token_feature_names", &token_feature_names);
@@ -731,6 +743,11 @@ PYBIND11_MODULE(_core, m) {
       .def_property_readonly("player", [](const Game& g) { return static_cast<int>(g.s.player); })
       .def_property_readonly("cur_type", [](const Game& g) { return static_cast<int>(g.s.cur_type); })
       .def_property_readonly("scores", [](const Game& g) { return to_tuple(g.s.score); })
+      .def("winner",
+           [](const Game& g) {
+             g.need(g.s.phase == OVER, "終局していない");
+             return winner(g.s);
+           })
       .def_property_readonly("supply", [](const Game& g) { return to_tuple(g.s.supply); })
       .def_property_readonly("remaining", [](const Game& g) { return to_tuple(g.s.remaining); })
       .def("tiles",

@@ -135,6 +135,9 @@ init → AWAIT_DRAW ⇄ AWAIT_MOVE → … → OVER
   `apply(State&, move, ScoreLog&)` は得点のたびに、得点した地物の全ノードへ 得点者（ビット）と点を書く（棋譜の再生で
   補助の教師を作るときだけ使う。テンプレートで分けるので通常の経路は変わらない）。
 - `is_legal(const State&, move)`: 外部入力用。Python binding の `apply` は検証つき、`apply_trusted` は検証なし。
+- 勝敗（`docs/RULES.md`「勝敗」）: `winner(const State&) -> 0 か 1`（終局の局面）は `winner_by_margin(score[0] − score[1])`
+  で、`winner_by_margin(margin)` は margin > 0 なら 0、それ以外（同点を含む）は 1。勝者を決めるのはこの2つだけで、探索の
+  終局の値・読み切り・棋譜の結果・ベンチの勝ち数はすべてこれを使う。規則の版 `RULES_VERSION`（現行 2）も同じ所に置く。
 
 ### 合法手生成
 
@@ -201,6 +204,8 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
   `projected_scores()`
 - 補助: `Rng(seed)`（`below(n)` は [0, n) の一様整数）、`pack_move(x, y, rot, slot)`、
   `unpack_move(move) -> (x, y, rot, slot)`、定数 `NUM_TYPES`・`START_TYPE`
+- 勝敗: `Game.winner() -> 0 か 1`（終局でなければ `ValueError`）、`winners(final_scores) -> int8[G]`（[G,2] の最終得点の
+  局ごとの勝者。棋譜の束の `final_scores` から席ごとの勝ち数を数える用）、定数 `RULES_VERSION`（`docs/RULES.md`「勝敗」）
 
 ### Python binding（M2 で足したもの）
 
@@ -293,7 +298,12 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
 10. **終盤の読み切り（M4）**: `docs/SOLVER.md`「検証」。自己検査は乱択の終盤の読み切り（スレッド数・枝刈りの有無で
    ビット一致、証明と厳密値の整合）も回す。
 11. **UCP の表記と棋譜（M5）**: `docs/PROTOCOL.md` §6。
-12. **終局の採点の内訳と線形の評価**（`tests/test_linear.py`）: 乱択と貪欲法の対局の全局面（引く前・置く前・終局）で
+12. **勝敗**（`tests/test_rules.py`）: 乱択と貪欲法の対局の終局で `winner`・`winners` が「得点の多い方、同点は後手」と
+   一致し（同点の局を含む）、終局の前は `ValueError`。`RULES_VERSION` が 2。探索の終局の値（同点で終わる手しかない局面で
+   先手番の根の値が −1 側、後手番が +1 側）と読み切り（同点の終盤で先手番の勝つ確率 0、後手番 1）の符号。
+   同点の終局が木に現れない中盤の探索（訪問数・Q・根の値）が規則を変える前（0136ddf）とビット一致（その版で求めた
+   ハッシュを固定）。観測の fingerprint `17b91db71a60a30e` も固定する（勝敗の規則は観測を変えない）。
+13. **終局の採点の内訳と線形の評価**（`tests/test_linear.py`）: 乱択と貪欲法の対局の全局面（引く前・置く前・終局）で
    不変条件、テスト側の独立実装（盤全体の Union-Find と `meeples()`）との内訳の全要素一致、手書きの場面（未完成の都市の
    タイルと盾、同数の道、修道院、草原と [5]）。`best_move_by` は Python で同じ式を全合法手に回した結果と値・手（同値の
    選び方を含む）がビット一致し、`best_move_by_batch` は1局面ずつと一致。`projected_scores` の差の重みで `greedy_move`
@@ -314,7 +324,7 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
   確率 epsilon で一様な乱択）。meeple_cost が 0 だと置けるかぎりミープルを置いて使い切り、基準として弱すぎる
   （学習側の実測: 手番の62%を手持ち0で迎える）。貪欲法同士の対局を一括で打って棋譜の束を返す
   `play_greedy_games(n, seed, epsilon, meeple_cost, threads)` も持つ。meeple_cost と epsilon は席ごとに変えられる（総当たり用。
-  席ごとの勝敗は棋譜の束の final_scores から分かる）。学習側の定点の相手（Greedy）と立ち上げデータに使う。
+  席ごとの勝敗は棋譜の束の final_scores を `winners` に渡して分かる）。学習側の定点の相手（Greedy）と立ち上げデータに使う。
   - 実装は `include/ccarcassonne/greedy.h`。費用は meeple_cost ×（置く前の自分の手持ち − 置いた後の自分の手持ち）で、
     切らない（負にもなる）。ミープルを置かずに地物を完成させて以前のミープルが戻る手は、戻った数 × meeple_cost だけ加点され、
     置いたミープルが完成で即座に戻る手は 0。手持ちの増減を対称に扱う（学習側の実測: 各2,000局で、切らない版が切る版に
@@ -346,7 +356,7 @@ frontier の各マスについて `FIT[f_req][cur_type]` で置ける回転を�
   （`dlcarcassonne/docs/DESIGN.md` §4）。終局は最終得点から厳密な値。
 - 確率節点の値は、評価済みの子の値を引く確率で重み付けし、残りの確率を最初の評価に配る。決定節点は辺の今の値の
   訪問数での平均（`docs/SEARCH.md` §2 の 4）。訪問数での平均の方式は学習側の直接対局で強さが同等（各400局の3本の平均で
-  確率の重み付けの得点率 0.512 ± 0.013）だった一方、根の Q の seed によるぶれが大きかったので消した。
+  確率の重み付けの得点率 0.512 ± 0.013。規則の版 1（同点は引き分け）での値）だった一方、根の Q の seed によるぶれが大きかったので消した。
 - 節点と辺は添字で指す配列（各24バイト。辺は手・子の数・状態を32ビットに詰め、最初の評価を16ビットで持つ）。slot の置き場は `set_root` のたびに使い回す。手をまたぐ木の再利用はしない
   （dlsplendor で有無の差なし）。
 - 根の統計（全合法手の訪問数・Q・事前確率、根の値）、探索数、葉の束の大きさを外から変えられる。時間制限は Python が

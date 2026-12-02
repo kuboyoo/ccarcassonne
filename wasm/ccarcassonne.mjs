@@ -86,6 +86,8 @@ export async function loadCcarcassonne(moduleOptions = {}) {
         projected: [a[7], a[8]], nTiles: a[9], remaining: Array.from(a.subarray(10, 34)),
       };
     }
+    // 終局の勝者 0・1（同点は後手の 1。docs/RULES.md「勝敗」）。終局でなければ例外。
+    winner() { return check(M._cc_game_winner(this.ptr)); }
     // [n*4] の x・y・type・rot（置いた順）
     tiles() { const n = M._cc_game_tiles(this.ptr); return i32(M._cc_out_i32(), n * 4).slice(); }
     // [n*4] の player・x・y・slot
@@ -164,6 +166,7 @@ export async function loadCcarcassonne(moduleOptions = {}) {
   return {
     module: M, Game, Observer, SearchSession, solve, packMove, unpackMove,
     fingerprint: M.UTF8ToString(M._cc_fingerprint()), observationVersion: M._cc_observation_version(),
+    rulesVersion: M._cc_rules_version(),
     numRot: (type) => check(M._cc_num_rot(type)),
     typeCount: (type) => check(M._cc_type_count(type)),
     slotOfPiece: (type, rot, piece) => M._cc_slot_of_piece(type, rot, piece),

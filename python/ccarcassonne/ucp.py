@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from ._core import AWAIT_MOVE, OVER, TYPE_LETTERS, Game, pack_move, tile_table, unpack_move
+from ._core import AWAIT_MOVE, OVER, TYPE_LETTERS, Game, pack_move, tile_table, unpack_move, winners
 
 _TABLE = {k: v.tolist() for k, v in tile_table().items()}
 _COUNT, _NUM_ROT, _NUM_PIECES = _TABLE["count"], _TABLE["num_rot"], _TABLE["num_pieces"]
@@ -31,7 +31,7 @@ _DRAW_TOKEN = re.compile(r"([A-X])(?::(.+))?")
 _CPN_TILE = re.compile(rf"([A-X])({_MOVE_TEXT})([01]?)")
 _FORMAT = "Carcassonne KIFU v1.0"
 _HEADER_ORDER = ("Player0", "Player1", "Date", "Event", "Round", "Seed", "Rules", "TimeControl")
-_RESULT = re.compile(r"(P0_WIN|P1_WIN|DRAW|ONGOING)(?: (TIME|RESIGN))?")
+_RESULT = re.compile(r"(P0_WIN|P1_WIN|ONGOING)(?: (TIME|RESIGN))?")
 
 
 def _fail(msg: str):
@@ -246,6 +246,11 @@ class Kifu:
     position: str = "startpos"
 
 
+def _result(winner: int) -> str:
+    """終局の Result（同点は後手の勝ち。docs/RULES.md「勝敗」）。"""
+    return f"P{winner}_WIN"
+
+
 def replay_kifu(kifu: Kifu) -> Game:
     """着手を検証しながら再生し、Result・FinalScores を照合して最後の局面を返す。"""
     g = Game() if kifu.position == "startpos" else from_cpn(kifu.position)
@@ -269,12 +274,10 @@ def replay_kifu(kifu: Kifu) -> Game:
         _fail(f"Result の書式の誤り: {kifu.result!r}")
     over = g.phase == OVER
     if m[2] is not None or m[1] == "ONGOING":
-        if over or (m[2] is not None and m[1] == "DRAW"):
+        if over:
             _fail(f"Result が局面と合わない: {kifu.result!r}")
-    else:
-        s0, s1 = g.scores
-        if not over or m[1] != ("P0_WIN" if s0 > s1 else "P1_WIN" if s1 > s0 else "DRAW"):
-            _fail(f"Result が局面と合わない: {kifu.result!r}")
+    elif not over or m[1] != _result(g.winner()):
+        _fail(f"Result が局面と合わない: {kifu.result!r}")
     if tuple(kifu.final_scores) != g.scores:
         _fail(f"FinalScores が再生した得点 {g.scores} と違う")
     return g
@@ -360,12 +363,13 @@ def kifus_from_bundle(games: dict) -> list[Kifu]:
     """棋譜の束（docs/OBSERVATION.md「API」）を1局ずつの Kifu にする（再生して照合する）。"""
     draws, discards, moves = (np.asarray(games[k]).tolist() for k in ("draws", "discards", "moves"))
     do, go = np.asarray(games["discard_offsets"]).tolist(), np.asarray(games["game_offsets"]).tolist()
-    finals = np.asarray(games["final_scores"]).reshape(-1, 2).tolist()
+    finals = np.asarray(games["final_scores"]).reshape(-1, 2)
+    won = winners(finals).tolist()
     out = []
-    for i, (s0, s1) in enumerate(finals):
+    for i, (s0, s1) in enumerate(finals.tolist()):
         mv = [KifuMove(k % 2, sorted(discards[do[j]:do[j + 1]]), draws[j], moves[j])
               for k, j in enumerate(range(go[i], go[i + 1]))]
-        k = Kifu(mv, "P0_WIN" if s0 > s1 else "P1_WIN" if s1 > s0 else "DRAW", (s0, s1), {"Rules": "base72"})
+        k = Kifu(mv, _result(won[i]), (s0, s1), {"Rules": "base72"})
         replay_kifu(k)
         out.append(k)
     return out

@@ -490,6 +490,17 @@ inline void apply(State& s, uint32_t m) { detail::apply_impl<false>(s, m, nullpt
 // 得点の記録つき（棋譜の再生用）。
 inline void apply(State& s, uint32_t m, ScoreLog& log) { detail::apply_impl<true>(s, m, &log); }
 
+// ---- 勝敗（docs/RULES.md「勝敗」。勝者を決めるのはここだけ） ----------------------------
+
+// 規則の版。1 = 同点は引き分け、2 = 同点は後手の勝ち。
+constexpr int RULES_VERSION = 2;
+
+// 最終得点差 margin（score[0] − score[1]）の勝者。得点の多い方、同点は後手（player 1）。
+inline int winner_by_margin(int64_t margin) { return margin > 0 ? 0 : 1; }
+
+// 終局の局面の勝者 0・1。
+inline int winner(const State& s) { return winner_by_margin(s.score[0] - s.score[1]); }
+
 namespace detail {
 
 // 盤上のミープルがいる地物（終局の前は必ず未完成か草原）の代表を重複なく fn(r) へ渡す。
