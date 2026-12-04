@@ -39,6 +39,8 @@ export async function loadCcarcassonne(moduleOptions = {}) {
     return p;
   };
 
+  const stateSize = M._cc_state_size();
+
   // 束の view（docs/WASM.md「観測と網の入出力」）。次にエンジンを呼ぶまで有効。
   function batchView(ptr) {
     const L = i32(M._cc_batch_layout(ptr), 14).slice();
@@ -62,6 +64,16 @@ export async function loadCcarcassonne(moduleOptions = {}) {
   class Game {
     constructor(sym = 0, ptr = 0) { this.ptr = ptr || checkPtr(M._cc_game_new(sym)); }
     copy() { return new Game(0, M._cc_game_copy(this.ptr)); }
+    // Python の Game.snapshot() のバイト列（Uint8Array）から。大きさが違えば例外。
+    static fromSnapshot(bytes) {
+      const p = M._malloc(bytes.length || 1);
+      M.HEAPU8.set(bytes, p);
+      const g = M._cc_game_from_snapshot(p, bytes.length);
+      M._free(p);
+      return new Game(0, checkPtr(g));
+    }
+    // 局面のバイト列（写し。Python の Game.from_snapshot に渡せる）。
+    snapshot() { return u8(this.ptr, stateSize).slice(); }
     free() { M._cc_game_free(this.ptr); this.ptr = 0; }
     // 引いた種類を渡す。true: 引いた（AWAIT_MOVE）、false: 置けないので捨てた。
     draw(type) { return check(M._cc_game_draw(this.ptr, type)) === 1; }
@@ -157,8 +169,13 @@ export async function loadCcarcassonne(moduleOptions = {}) {
   }
 
   // 終盤の読み切り（1スレッド）。maxMs・maxNodes の 0 は無制限。
-  function solve(game, { maxMs = 0, maxNodes = 0, exact = true, scoreDiff = true } = {}) {
-    const status = check(M._cc_solve(game.ptr, maxMs, maxNodes, exact ? 1 : 0, scoreDiff ? 1 : 0));
+  // moves は根で読む手（Python の moves。空なら全合法手）。
+  function solve(game, { maxMs = 0, maxNodes = 0, exact = true, scoreDiff = true, moves = [] } = {}) {
+    const p = M._malloc(4 * moves.length || 4);
+    u32(p, moves.length).set(moves);
+    const r0 = M._cc_solve(game.ptr, maxMs, maxNodes, exact ? 1 : 0, scoreDiff ? 1 : 0, p, moves.length);
+    M._free(p);
+    const status = check(r0);
     const r = M.HEAPF64.subarray(M._cc_solve_result() >> 3, (M._cc_solve_result() >> 3) + 5);
     return { status, bestMove: r[0], winProb: r[1], expectedScoreDiff: r[2], nodes: r[3], elapsedMs: r[4] };
   }
@@ -166,7 +183,7 @@ export async function loadCcarcassonne(moduleOptions = {}) {
   return {
     module: M, Game, Observer, SearchSession, solve, packMove, unpackMove,
     fingerprint: M.UTF8ToString(M._cc_fingerprint()), observationVersion: M._cc_observation_version(),
-    rulesVersion: M._cc_rules_version(),
+    rulesVersion: M._cc_rules_version(), stateSize,
     numRot: (type) => check(M._cc_num_rot(type)),
     typeCount: (type) => check(M._cc_type_count(type)),
     slotOfPiece: (type, rot, piece) => M._cc_slot_of_piece(type, rot, piece),

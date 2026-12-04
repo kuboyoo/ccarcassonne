@@ -3,6 +3,8 @@
     python bench/solver_endgame.py dist  [--games 300] [--r 0,1,2,3,4,5] [--cap-ms 10000] [--batch-threads 8]
     python bench/solver_endgame.py diff  [--games 300] [--r 1,2,3]
     python bench/solver_endgame.py match --R 2 --pairs 1000 [--max-ms 3000] [--batch-threads 8]
+    python bench/solver_endgame.py positions --r 3 --n 2000 --out r3.txt     # 局面の snapshot の hex（bench/wasm_solve.mjs の入力）
+    python bench/solver_endgame.py wasm-check --positions r3.txt --json r3.json   # bench/wasm_solve.mjs の結果を native と照合
 
 局面は公式の貪欲法（meeple_cost 2.5、epsilon 0.05）どうしの対局から、山札の残りが r 枚になった AWAIT_MOVE の局面を
 1局につき r ごとに1つ取る（捨てで r を飛ばした局は、その r の局面がない）。
@@ -161,6 +163,71 @@ def cmd_match(a):
           f"先後で結果の違う組 {differ}/{pairs}  wall {time.time() - t0:.0f}s  {uptime()}", flush=True)
 
 
+def cmd_positions(a):
+    """r 枚の局面を n 個（1局につき1つ。足りるまで対局を足す）、1行1局面の snapshot の hex で書く。"""
+    rng = cc.Rng(a.seed)
+    out = []
+    while len(out) < a.n:
+        g = cc.Game()
+        while g.phase != cc.OVER:
+            g.draw_random(rng)
+            if sum(g.remaining) == a.r and len(out) < a.n:
+                out.append(g.snapshot().hex())
+            g.apply(cc.greedy_move(g, rng, EPS, COST))
+    with open(a.out, "w") as f:
+        f.write("\n".join(out) + "\n")
+
+
+def cmd_wasm_check(a):
+    """bench/wasm_solve.mjs の結果（--json）を native の solve（threads=1）と照合する（docs/WASM.md「読み切りの時間」）。
+
+    (a) 勝つ確率まで（上限で TIMEOUT でない局面）: status・best_move・win_prob が一致。(b) 期待得点差まで済んだ局面: 4つとも一致。
+    期待得点差の段が時間切れの局面: native の勝つ確率だけの読み切りと同じ status・best_move・win_prob で、その手の native の
+    真の勝つ確率（moves=[その手]）が最善と同じ。(c) 手1つ: status・win_prob が一致。"""
+    import json
+
+    with open(a.positions) as f:
+        games = [cc.Game.from_snapshot(bytes.fromhex(x.strip())) for x in f if x.strip()]
+    rows = json.load(open(a.json))["rows"]
+    assert len(rows) == len(games)
+    nan = lambda x: math.nan if x is None else x  # noqa: E731
+    eq = lambda x, y: (math.isnan(x) and math.isnan(y)) or x == y  # noqa: E731
+
+    def same(w, n):
+        return (w["status"] == int(n["status"]) and w["best"] == int(n["best_move"]) and eq(nan(w["win"]), float(n["win_prob"]))
+                and eq(nan(w.get("diff")), float(n["expected_score_diff"])))
+
+    bad = []
+    win = cc.solve_batch(games, 0, a.batch_threads, score_diff=False)
+    at = lambda b, i: {k: v[i] for k, v in b.items()}  # noqa: E731
+    for i, x in enumerate(rows):
+        if x["a"]["status"] != cc.TIMEOUT and not same({**x["a"], "diff": None}, at(win, i)):
+            bad.append(("a", i))
+    full_idx = [i for i, x in enumerate(rows) if x["b"]["diff"] is not None]
+    full = cc.solve_batch([games[i] for i in full_idx], 0, a.batch_threads)
+    for k, i in enumerate(full_idx):
+        if not same(rows[i]["b"], at(full, k)):
+            bad.append(("b", i))
+    cut = [i for i, x in enumerate(rows) if x["b"]["diff"] is None and x["b"]["status"] != cc.TIMEOUT]
+    for i in cut:
+        b = rows[i]["b"]
+        true = cc.solve(games[i], 0, 1, score_diff=False, moves=[b["best"]])["win_prob"]
+        if not same({**b, "diff": None}, at(win, i)) or true != float(win["win_prob"][i]):
+            bad.append(("b-cut", i))
+    ncheck = 0
+    for i, x in enumerate(rows):
+        c = x["c"]
+        if c is None or c["status"] == cc.TIMEOUT:
+            continue
+        n = cc.solve(games[i], 0, 1, score_diff=False, moves=[c["move"]])
+        ncheck += 1
+        if c["status"] != n["status"] or c["best"] != n["best_move"] or c["win"] != n["win_prob"]:
+            bad.append(("c", i))
+    na = sum(x["a"]["status"] != cc.TIMEOUT for x in rows)
+    print(f"{a.json}: 局面 {len(rows)}  (a) {na}・(b) 期待得点差まで {len(full_idx)}・(b) 期待得点差の段が時間切れ {len(cut)}・"
+          f"(c) {ncheck} を native と照合、食い違い {len(bad)} {bad[:10]}", flush=True)
+
+
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -182,8 +249,18 @@ def main():
     m.add_argument("--pairs", type=int, default=1000)
     m.add_argument("--max-ms", type=int, default=3000)
     m.add_argument("--batch-threads", type=int, default=8)
+    q = sub.add_parser("positions")
+    q.add_argument("--r", type=int, required=True)
+    q.add_argument("--n", type=int, default=2000)
+    q.add_argument("--out", required=True)
+    q.add_argument("--seed", type=int, default=3)
+    c = sub.add_parser("wasm-check")
+    c.add_argument("--positions", required=True)
+    c.add_argument("--json", required=True)
+    c.add_argument("--batch-threads", type=int, default=8)
     a = p.parse_args()
-    {"dist": cmd_dist, "diff": cmd_diff, "match": cmd_match}[a.cmd](a)
+    {"dist": cmd_dist, "diff": cmd_diff, "match": cmd_match, "positions": cmd_positions,
+     "wasm-check": cmd_wasm_check}[a.cmd](a)
 
 
 if __name__ == "__main__":

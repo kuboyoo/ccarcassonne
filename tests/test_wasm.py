@@ -6,6 +6,7 @@ build/wasm（`emcmake cmake -S . -B build/wasm && cmake --build build/wasm`）�
 
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -279,25 +280,129 @@ def test_progress_and_memory():
     assert out["heapBytes"] < 256 << 20
 
 
+def endgames(r: int, n: int, seed: int, keep=lambda g: True) -> list:
+    """乱択・貪欲法の対局で山札が r 枚以下になった AWAIT_MOVE の局面（keep が真のもの）を n 個。"""
+    out = []
+    while len(out) < n:
+        g, _ = random_game(seed, lambda g, p: sum(g.remaining) <= r)
+        seed += 1
+        if g.phase == cc.AWAIT_MOVE and sum(g.remaining) == r and keep(g):
+            out.append(g)
+    return out
+
+
+def same(a, b) -> bool:
+    """WASM の結果（JSON。NaN は None）と Python の solve の結果。"""
+    best = -1 if b["best_move"] is None else b["best_move"]
+    return (a["status"] == b["status"] and a["best"] == best
+            and all((a[k] is None and np.isnan(b[kk])) or a[k] == b[kk]
+                    for k, kk in [("win", "win_prob"), ("diff", "expected_score_diff")]))
+
+
 def test_solve_matches_native():
-    """終盤（山札 0〜3枚）の読み切りが Python の solve(threads=1) と一致。"""
+    """終盤（山札 0〜3枚）の読み切りが Python の solve(threads=1) と一致（根の手を限る moves も）。"""
     cases, want = [], []
     for seed in range(24):
         r = seed % 4
-        g, turns = random_game(100 + seed, lambda g, p, r=r: sum(g.remaining) <= r)
+        g, _ = random_game(100 + seed, lambda g, p, r=r: sum(g.remaining) <= r)
         if g.phase != cc.AWAIT_MOVE:
             continue
         exact, score_diff = seed % 3 != 2, seed % 2 == 0
-        res = cc.solve(g, 0, 1, exact=exact, score_diff=score_diff)
-        cases.append(dict(turns=turns, maxNodes=0, exact=exact, scoreDiff=score_diff))
-        want.append(res)
-    assert len(cases) >= 16
+        snap = g.snapshot().hex()
+        cases.append(dict(snap=snap, exact=exact, scoreDiff=score_diff))
+        want.append(cc.solve(g, 0, 1, exact=exact, score_diff=score_diff))
+        legal = g.legal_moves().tolist()
+        for moves in ([legal[-1]], legal[::3]):
+            cases.append(dict(snap=snap, moves=moves, scoreDiff=score_diff))
+            want.append(cc.solve(g, 0, 1, score_diff=score_diff, moves=moves))
+    assert len(cases) >= 48
     got = node("solve", cases=cases)
     for a, b in zip(got, want):
-        assert a["status"] == b["status"]
-        assert a["best"] == (-1 if b["best_move"] is None else b["best_move"])
-        for k, kk in [("win", "win_prob"), ("diff", "expected_score_diff")]:
-            assert (a[k] is None and np.isnan(b[kk])) or a[k] == b[kk]
+        assert same(a, b)
+
+
+def test_solve_rejects_bad_moves():
+    g = endgames(1, 1, 300)[0]
+    snap = g.snapshot().hex()
+    m = int(g.legal_moves()[0])
+    r = subprocess.run([NODE, "--input-type=module", "-e", f"""
+        const {{ loadCcarcassonne }} = await import({json.dumps((WASM / "ccarcassonne.mjs").as_uri())});
+        const cc = await loadCcarcassonne();
+        const g = cc.Game.fromSnapshot(Buffer.from("{snap}", "hex"));
+        for (const moves of [[{m}, {m}], [12345]]) {{
+          try {{ cc.solve(g, {{ moves }}); console.log("ok"); }} catch (e) {{ console.log("error"); }}
+        }}"""], capture_output=True, text=True, timeout=60)
+    assert r.stdout.split() == ["error", "error"], r.stderr
+
+
+def test_solve_score_diff_interrupted_by_nodes():
+    """期待得点差の段（手順 4）の途中で節点数の上限に届くと、勝つ確率だけの読み切りと同じ状態・手・勝つ確率で、期待得点差は NaN。"""
+    cases, want = [], []
+    for g in endgames(3, 40, 400, keep=lambda g: len(g.legal_moves()) >= 20):
+        win = cc.solve(g, 0, 1, score_diff=False)
+        full = cc.solve(g, 0, 1)
+        if full["nodes"] < win["nodes"] + 10000:
+            continue
+        cases.append(dict(snap=g.snapshot().hex(), maxNodes=win["nodes"] + 1, scoreDiff=True))
+        want.append({**win, "expected_score_diff": math.nan})
+    assert len(cases) >= 5 and {w["status"] for w in want} >= {cc.SOLVED}
+    got = node("solve", cases=cases)
+    for a, b in zip(got, want):
+        assert same(a, b)
+
+
+def test_solve_deadline():
+    """時間の期限: maxMs = 1 の重い局面は TIMEOUT がすぐ返る。勝つ確率の段だけ済む長さなら手と勝つ確率が返り、期待得点差は NaN。"""
+    heavy = endgames(5, 2, 500, keep=lambda g: len(g.legal_moves()) >= 40)
+    got = node("solve", cases=[dict(snap=g.snapshot().hex(), maxMs=1) for g in heavy])
+    for a in got:
+        assert a["status"] == cc.TIMEOUT and a["best"] == -1 and a["win"] is None and a["diff"] is None
+        assert a["ms"] < 200
+    # 勝つ確率の段が軽く、期待得点差の段が重い局面
+    for g in endgames(3, 60, 600, keep=lambda g: len(g.legal_moves()) >= 20):
+        win = cc.solve(g, 0, 1, score_diff=False)
+        full = cc.solve(g, 0, 1)
+        if full["elapsed_ms"] < 20 * win["elapsed_ms"] + 200:
+            continue
+        snap = g.snapshot().hex()
+        w = node("solve", cases=[dict(snap=snap, scoreDiff=False)])[0]
+        # 負荷で揺れるので、期限を伸ばしながら勝つ確率の段が済むまで試す（期待得点差の段は済まない長さに限る）
+        for k in (3, 6, 12):
+            limit = max(5, math.ceil(k * w["ms"]) + 5)
+            if limit > full["elapsed_ms"] / 4:
+                break
+            a = node("solve", cases=[dict(snap=snap, maxMs=limit, scoreDiff=True)])[0]
+            if a["status"] != cc.TIMEOUT:
+                assert same(a, {**win, "expected_score_diff": math.nan})
+                assert a["ms"] < limit + 100
+                return
+    pytest.fail("場面が見つからない")
+
+
+def test_snapshot_roundtrip():
+    """Python の snapshot を WASM で復元した局面が Python と一致し、WASM から取り出したバイト列が元と同じ。"""
+    games, want = [], []
+    for seed in range(40):
+        for stop in (5, 30, 60):
+            g, _ = random_game(700 + seed, lambda g, p, stop=stop: p == stop)
+            games.append(g)
+        games.append(random_game(700 + seed)[0])  # 終局
+        g = games[-2].copy()
+        if g.phase == cc.AWAIT_MOVE:
+            g.apply(int(g.legal_moves()[0]))  # AWAIT_DRAW
+            games.append(g)
+    snaps = [g.snapshot().hex() for g in games]
+    want = [point(g, i % 8) for i, g in enumerate(games)]
+    assert {w["info"][0] for w in want} == {cc.AWAIT_DRAW, cc.AWAIT_MOVE, cc.OVER}
+    out = node("snapshot", snaps=snaps, bad=[snaps[0][:-2], snaps[0] + "00", ""])
+    assert out["size"] * 2 == len(snaps[0])
+    for i, (a, b) in enumerate(zip(out["out"], want)):
+        assert a["point"] == b, i
+        assert a["back"] == snaps[i]
+    assert all(e is not None for e in out["errors"])
+    # 往復: WASM から取り出したバイト列を Python で戻すと同じ局面
+    for i, g in enumerate(games[:20]):
+        assert point(cc.Game.from_snapshot(bytes.fromhex(out["out"][i]["back"])), i % 8) == want[i]
 
 
 @pytest.mark.skipif(not (RESEARCH / "web" / "carcassonne_engine.js").exists(), reason="carcassonne-research が要る")

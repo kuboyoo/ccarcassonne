@@ -36,6 +36,8 @@ build/bench_search                                                     # 探索�
 build/bench_compare                                                    # carcassonne-research との比較用（docs/BENCHMARK.md）
 NUMBA_CACHE_DIR=<作業用> python bench/compare_research.py engine|search|selfplay   # 先方との比較（numba の入った環境で。docs/BENCHMARK.md）
 .venv/bin/python bench/solver_endgame.py dist|diff|match                            # 終盤の読み切りの計測と直接対局（docs/SOLVER.md・docs/BENCHMARK.md）
+node bench/wasm_solve.mjs <局面.txt> --json <結果.json>                                # WASM（1スレッド）の読み切りの時間（局面は snapshot の hex。docs/WASM.md）
+.venv/bin/python bench/solver_endgame.py positions|wasm-check                       # その局面の作成と native との照合（docs/WASM.md）
 cmake -S . -B build/asan -DCCARCASSONNE_SANITIZE=ON && cmake --build build/asan -j && build/asan/selfcheck   # ASan/UBSan
 cmake -S . -B build/tsan -DCCARCASSONNE_TSAN=ON && cmake --build build/tsan -j && build/tsan/selfcheck 1000   # TSan
 source ~/emsdk/emsdk_env.sh && emcmake cmake -S . -B build/wasm && cmake --build build/wasm -j   # WASM（docs/WASM.md。tests/test_wasm.py が使う）

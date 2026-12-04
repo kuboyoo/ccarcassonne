@@ -13,7 +13,7 @@ emcmake cmake -S . -B build/wasm && cmake --build build/wasm -j
 
 - 成果物（`build/wasm/`、コミットしない）: `ccarcassonne_core.mjs`（MODULARIZE した ES モジュール）・`ccarcassonne_core.wasm`・
   包みの `ccarcassonne.mjs`・先方の JS エンジンとの変換 `research.mjs`（後の2つは `wasm/` の写し）。ページへはこの4つを置く。
-- 大きさ（2026-12-03）: `ccarcassonne_core.wasm` 152,979 バイト、`ccarcassonne_core.mjs` 約 9.9 KB。
+- 大きさ（2026-12-04）: `ccarcassonne_core.wasm` 153,687 バイト、`ccarcassonne_core.mjs` 約 9.9 KB。
 - 対象は Emscripten の toolchain で `emcmake cmake` したときだけ作る（`CMakeLists.txt` の `if(EMSCRIPTEN)`）。通常のビルド・
   Python の拡張には影響しない。
 - `-O3`、pthread なし（SharedArrayBuffer が使えない前提）、`ALLOW_MEMORY_GROWTH`、`FILESYSTEM=0`、`ENVIRONMENT=web,worker,node`。
@@ -46,6 +46,7 @@ emcmake cmake -S . -B build/wasm && cmake --build build/wasm -j
 | 関数 | 内容 |
 |---|---|
 | `State* cc_game_new(sym)`・`State* cc_game_copy(g)`・`void cc_game_free(g)` | 新しい対局（開始タイルを置いた AWAIT_DRAW。`sym` は `Game(sym)` と同じ）・複製・破棄 |
+| `State* cc_game_from_snapshot(p, len)`・`int cc_state_size()` | 局面の復元（下の「局面の受け渡し」）。len が `cc_state_size()` と違えば 0。g の番地から `cc_state_size()` バイトが局面そのもの（Python の `snapshot()` と同じバイト列） |
 | `int cc_game_draw(g, type)` | 引いた種類を渡す。置ければ引いて 1（AWAIT_MOVE）、置けなければ捨てて 0（AWAIT_DRAW のまま）。残っていない・引く局面でない・範囲外は −1 |
 | `int cc_game_legal(g)` | 合法手の数。手は `cc_out_u32()` に `gen_moves` の順（＝ Python の `legal_moves()`）。AWAIT_MOVE でなければ 0 |
 | `int cc_game_apply(g, move)` | 検証つきの着手（Python の `apply`）。0、不正なら −1 |
@@ -55,6 +56,12 @@ emcmake cmake -S . -B build/wasm && cmake --build build/wasm -j
 | `int cc_game_meeples(g)` | 盤上のミープルの数 n。`cc_out_i32()` に [n,4] の player・x・y・slot（Python の `meeples()`） |
 
 `cc_out_u32()`・`cc_out_i32()` は境界が持つ出力の領域（次に `cc_game_*` を呼ぶまで有効）。
+`malloc`・`free` も出す（JS が入力のバイト列・手の列を WASM のメモリへ置くため）。
+
+**局面の受け渡し（スナップショット）**: Python の `Game.snapshot()` は `State` のバイト列そのもの（3,722 バイト）。`State` は
+`uint8_t`・`uint16_t`・`int16_t` とその配列だけで、native（x86-64）も WASM（wasm32）も little-endian・同じ整列（2バイト）なので、
+大きさ・各欄の位置・詰め物は同じになり、そのまま写せる（中身は確かめない。Python の `from_snapshot` と同じ）。テストで、
+Python の snapshot を WASM で復元した局面の info・合法手・観測が一致し、WASM から取り出したバイト列が元と同じことを確かめる。
 
 ### 観測と網の入出力（`Batch*`）
 
@@ -125,8 +132,17 @@ collect の後は apply まで collect・set_root を受けない（−1）。
 
 | 関数 | 内容 |
 |---|---|
-| `int cc_solve(g, max_ms, max_nodes, exact, score_diff)` | 1スレッドで読む。状態（`PROVEN_WIN` 0・`PROVEN_LOSS` 1・`SOLVED` 2・`TIMEOUT` 3・`UNPROVEN` 4）か −1 |
+| `int cc_solve(g, max_ms, max_nodes, exact, score_diff, moves, n_moves)` | 1スレッドで読む。moves（uint32 の番地）・n_moves は根で読む手（Python の `moves`。n_moves = 0 は全合法手。合法で重複なし）。状態（`PROVEN_WIN` 0・`PROVEN_LOSS` 1・`SOLVED` 2・`TIMEOUT` 3・`UNPROVEN` 4）か −1 |
 | `const double* cc_solve_result()` | 5要素: best_move（無しは −1）・win_prob・expected_score_diff（無しは NaN）・nodes・elapsed_ms |
+
+期限（`max_ms`）は `std::chrono::steady_clock`（Emscripten では `performance.now()`。node ではマイクロ秒より細かい。ブラウザは
+対策で 0.1 ms 程度に粗くすることがあるが、1 秒の期限には十分）を 1,024 節点ごとに見る（pthread なしでも同じ。1,024 節点は
+WASM で 1 ms 未満）。期限の振る舞いは native と同じ（`docs/SOLVER.md`「手順」6）:
+
+- 勝つ確率の段（手順 2・3）の途中で期限が来たら TIMEOUT（best_move −1・win_prob NaN）。
+- 期待得点差の段（手順 4）の途中で期限が来たら、手順 2・3 の結果（状態・best_move・win_prob）を返し、expected_score_diff だけ NaN。
+  したがって `cc.solve(g, {maxMs: 1000, scoreDiff: true})` を1回呼べば、1 秒で勝つ確率まで済めば「勝つ確率が最善の手」が必ず返り、
+  期待得点差まで済めばその中で期待得点差が最大の手になる。
 
 ## JS の包み（`wasm/ccarcassonne.mjs`）
 
@@ -136,6 +152,8 @@ collect の後は apply まで collect・set_root を受けない（−1）。
 import { loadCcarcassonne } from "./ccarcassonne.mjs";
 const cc = await loadCcarcassonne();          // ccarcassonne_core.mjs / .wasm を読む
 const g = new cc.Game();                      // g.free() で消す
+const h = cc.Game.fromSnapshot(bytes);        // Python の Game.snapshot() のバイト列（Uint8Array）から。大きさが違えば例外
+g.snapshot();                                 // Uint8Array（写し。Python の Game.from_snapshot に渡せる）
 g.draw(type);                                 // true: 引いた、false: 置けないので捨てた
 g.drawRandom(Math.random);                    // 山札の残りから一様に引き、置けなければ捨てて繰り返す（自前で山札を持たないとき）
 g.legalMoves();                               // Uint32Array（写し）
@@ -155,7 +173,8 @@ while (!s.allDone()) {
   s.applyLogits(policy, value);               // または s.apply(priors, values)（低水準）
 }
 const r = s.root(0);                          // {moves, visits, q, priors, value, rawValue, simulations, bestMove}
-cc.solve(g, { maxMs: 1000, maxNodes: 0, exact: true, scoreDiff: true });
+cc.solve(g, { maxMs: 1000, maxNodes: 0, exact: true, scoreDiff: true });   // {status, bestMove, winProb, expectedScoreDiff, nodes, elapsedMs}
+cc.solve(g, { moves: [m], scoreDiff: false, maxMs: 1000 });                  // 指した手 m の厳密な勝つ確率（Python の moves）
 ```
 
 `collect`・`encode` が返す view は次にエンジンを呼ぶまで有効。設定の名前は `SearchConfig` の項目の camelCase（`slots`・
@@ -227,7 +246,12 @@ node の側は `tests/wasm/driver.mjs`（JSON を受けて JSON を返す）。
   単一局面の `encode`＋`postprocess` の priors・価値も numpy（float64）とビット一致し、float32 で計算した値との差が 32 ulp 以内。
 - 進み具合とメモリ: 3200探索・葉の束32 を collect/apply 1回ずつ回し、毎回の根の統計で済んだ探索数 = 訪問数の合計が増えていき、
   ヒープが 256 MB 未満。
-- 読み切り: 終盤（山札 0〜3枚）の局面で Python の `solve(threads=1)` と status・best_move・win_prob・expected_score_diff が一致。
+- 読み切り: 終盤（山札 0〜3枚）の局面で Python の `solve(threads=1)` と status・best_move・win_prob・expected_score_diff が一致
+  （根の手を限る `moves` も。不正な手・重複は失敗）。節点数の上限で期待得点差の段の途中で止めると、状態・best_move・win_prob は勝つ確率だけの読み切りと
+  同じで expected_score_diff が NaN。時間の期限: `maxMs = 1` の重い局面で TIMEOUT がすぐ返り、勝つ確率の段だけ済む長さにすると
+  best_move・win_prob が返り expected_score_diff が NaN。
+- スナップショット: 乱択の対局のいろいろな点（AWAIT_DRAW・AWAIT_MOVE・OVER）の Python の snapshot を WASM で復元し、info・タイル・
+  ミープル・合法手・観測が Python と一致し、WASM の snapshot が元のバイト列と同じ。大きさの違うバイト列は失敗。
 - 先方の JS エンジンとの一致: node で先方の `web/carcassonne_engine.js` と `docs/play_data.js` を読み（読むだけ）、先方の山札で
   乱択の300局を両方で進め、毎手の合法手の集合（変換後）・得点・手持ち・予測得点、終局の最終得点が一致（carcassonne-research が
   無ければ skip）。
@@ -249,8 +273,67 @@ node の側は `tests/wasm/driver.mjs`（JSON を受けて JSON を返す）。
 
 探索の1回の collect＋apply（評価器を含む）は最長 1.0 ms（葉の束8）・1.5 ms（葉の束32）。網つきでは網の推論が支配的になる。
 
+## 読み切りの時間（node、1スレッド）
+
+対戦ページの「おすすめの手」を、山札の残り r（手持ちを除く）≤ 3 の局面で `cc.solve(game, {maxMs: 1000, scoreDiff: true})` の
+1回で出す計画のための計測。採用の条件は「95% 以上が 1 秒以内に読み切れる」「読み切れた局面で返す手の真の勝つ確率が最善と同じ」。
+
+```bash
+.venv/bin/python bench/solver_endgame.py positions --r 3 --n 2000 --out r3.txt        # 貪欲法の局面（学習側の局面ならこの手順は不要）
+node bench/wasm_solve.mjs r3.txt --json r3.json                                     # 1行1局面の snapshot の hex
+.venv/bin/python bench/solver_endgame.py wasm-check --positions r3.txt --json r3.json  # native の solve と照合
+```
+
+`bench/wasm_solve.mjs` は各局面で (a) `solve({maxMs: 30000, scoreDiff: false})`（勝つ確率まで。30 秒は分布を測るための上限）、
+(b) `solve({maxMs: 1000, scoreDiff: true})`（ページの使い方）、(c) `solve({moves: [m], maxMs: 1000, scoreDiff: false})`（最善でない
+合法手 m を1つ。ページで「人が指した手の厳密な勝つ確率」を出す呼び出し）を測り、r ごとに実時間（`performance.now()`）と
+プロセスの CPU 時間（`process.cpuUsage()`。機械が混んでいて CPU を取られた分を除いた目安）の分布を出す。
+`wasm-check` は (a)・(b)・(c) の結果を native の `solve`（1スレッド）と照合する（(a) と (c): status・best_move・win_prob、
+(b) で期待得点差まで済んだ局面: 4つとも、(b) で期待得点差の段が時間切れの局面: 勝つ確率だけの読み切りと同じ status・best_move・
+win_prob で、その手の native の真の勝つ確率（`moves=[その手]`）が最善と同じ）。
+
+### 結果（2026-12-04、node v22.23.4、各計測を `taskset` で別々の CPU に固定）
+
+局面は2種類。**学習側**: dlcarcassonne の自己対戦の局面（`models/endgame/wasm/r{1,2,3}.txt`。全部 AWAIT_MOVE・合法手 2 以上）。
+**貪欲法**: 公式の貪欲法（meeple_cost 2.5、ε 0.05）どうしの対局の局面（`solver_endgame.py positions`、seed 3、1局に1つ）。
+**測ったのは node** で、ブラウザ（同じ V8 の Chrome なら同程度のはず）では測っていない。機械は他の仕事で混んでいた
+（負荷平均 25.7（24 コア）で始まり、r = 3 の途中で他の仕事が終わって 4.5 で終わった）。r ≤ 2 と貪欲法の r = 3 の前半は混んだ中で
+測ったので実時間は CPU 時間より長い（学習側の r = 3 は実時間と CPU 時間がほぼ同じ）。
+
+時間は ms の 中央値 / 90% / 95% / 99% / 最大（実時間）。
+
+| 局面 | r | 数 | (a) 勝つ確率まで | (a) ≤ 1 秒 | (b) 手が出た | (b) 期待得点差まで | (c) 手1つ | (c) ≤ 1 秒 |
+|---|---|---|---|---|---|---|---|---|
+| 学習側 | 1 | 500 | 0.12 / 0.58 / 0.85 / 3.9 / 14 | 100% | 100% | 100% | 0.01 / 0.05 / 0.10 / 0.19 / 1.8 | 100% |
+| 学習側 | 2 | 2,000 | 1.8 / 44 / 68 / 139 / 722 | 100% | 100% | 99.8% | 0.22 / 0.76 / 1.0 / 3.8 / 20 | 100% |
+| 学習側 | 3 | 2,000 | 40 / 332 / 679 / 4,252 / 19,124 | **96.5%** | 96.5% | 36.3% | 1.7 / 54 / 95 / 220 / 935 | 100% |
+| 貪欲法 | 1 | 2,000 | 0.11 / 0.31 / 0.55 / 2.7 / 15 | 100% | 100% | 100% | 0.01 / 0.05 / 0.09 / 0.18 / 2.0 | 100% |
+| 貪欲法 | 2 | 2,000 | 0.85 / 37 / 67 / 160 / 479 | 100% | 100% | 99.9% | 0.19 / 0.58 / 0.86 / 3.7 / 11 | 100% |
+| 貪欲法 | 3 | 2,000 | 26 / 226 / 433 / 2,895 / 30,002 | 97.5%（CPU 98.3%） | 97.4% | 46.7% | 2.2 / 47 / 85 / 285 / 721 | 100% |
+
+- (b) で手が出なかった（勝つ確率の段が 1 秒で済まなかった）局面は、(a) が 1 秒を超えた局面とほぼ同じ。期待得点差の段は r = 3 では
+  半分以上が 1 秒で済まないが、そのときも勝つ確率が最善の手が返る（下の照合）。
+- 1 秒を超える局面は r = 3 の SOLVED（必勝でも必敗でもない、手順 3 の厳密値が要る局面。学習側 365/2,000）に集まる
+  （学習側で 1 秒超 69 のうち 68、合法手の中央値 119（全体は 56））。必勝・必敗の局面は 95%点が 0.2〜0.3 秒。
+- native との照合: 6 つの局面の集合の全局面で、(a)・(b)・(c) の食い違い 0（学習側 r = 3 は (a) 2,000・(b) 期待得点差まで 725・
+  (b) 期待得点差の段が時間切れ 1,206・(c) 2,000。貪欲法の r = 3 は (a) 1,999（上限 30 秒で TIMEOUT 1）・(b) 期待得点差まで 934・
+  (b) 期待得点差の段が時間切れ 1,014・(c) 1,998。数は下の生の出力）。
+
+生の出力（学習側 r = 3 の `node bench/wasm_solve.mjs` と `wasm-check`）:
+
+```
+# dlcarcassonne/models/endgame/wasm/r3.txt  局面 2000  node v22.23.4  max_ms 1000  cap_ms 30000  負荷平均 25.7 30.7 26.9 → 4.5 8.0 18.4  2063 秒
+時間は ms の 中央値 / 90% / 95% / 99% / 最大
+r=3 局面 2000  節点 43297 / 361820 / 673535 / 3870911 / 26724767
+  (a) 勝つ確率まで  実時間 40 / 332 / 679 / 4252 / 19124（≤1000ms 96.5%）  CPU 40 / 331 / 678 / 4237 / 19025（≤1000ms 96.5%）  上限で TIMEOUT 0
+  (b) 期限つき・期待得点差も  実時間 1000 / 1001 / 1001 / 1001 / 1005  手が出た 96.5%  期待得点差まで 36.3%
+  (c) 手1つ  実時間 1.73 / 54 / 95 / 220 / 935  CPU 1.73 / 54 / 94 / 219 / 935  期限内 100.0%
+learn_r3.json: 局面 2000  (a) 2000・(b) 期待得点差まで 725・(b) 期待得点差の段が時間切れ 1206・(c) 2000 を native と照合、食い違い 0 []
+```
+
 ## 制約
 
 - 1スレッド（Web Worker の中で動かす。複数の Worker にそれぞれ読み込めば並列にできるが、メモリは共有しない）。
 - 探索の時間制限は呼び出し側が `collect` の合間に時計を見て打ち切る（Python と同じ）。読み切りは `max_ms` を使える。
-- 局面の受け渡しは手と引きの再生だけ（スナップショット・CPN の読み込みは境界に出していない）。
+- 局面の受け渡しは手と引きの再生と、スナップショット（`State` のバイト列。エンジンの版が同じときだけ意味がある）。CPN の読み込みは
+  境界に出していない。

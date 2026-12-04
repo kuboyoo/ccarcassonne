@@ -164,6 +164,14 @@ EMSCRIPTEN_KEEPALIVE State* cc_game_new(int sym) {
   return s;
 }
 EMSCRIPTEN_KEEPALIVE State* cc_game_copy(const State* g) { return new State(*g); }
+// Python の Game.snapshot() のバイト列（State そのもの。native と WASM で配置が同じ。docs/WASM.md「局面の受け渡し」）。
+EMSCRIPTEN_KEEPALIVE int cc_state_size() { return sizeof(State); }
+EMSCRIPTEN_KEEPALIVE State* cc_game_from_snapshot(const uint8_t* p, int len) {
+  if (len != static_cast<int>(sizeof(State))) return (fail("スナップショットの長さが違う"), nullptr);
+  State* s = new State;
+  std::memcpy(s, p, sizeof(State));
+  return s;
+}
 EMSCRIPTEN_KEEPALIVE void cc_game_free(State* g) { delete g; }
 
 EMSCRIPTEN_KEEPALIVE int cc_game_draw(State* g, int type) {
@@ -382,7 +390,8 @@ EMSCRIPTEN_KEEPALIVE int cc_session_best_move(const Session* s, int slot) {
 }
 
 // ---- 読み切り ----
-EMSCRIPTEN_KEEPALIVE int cc_solve(const State* g, double max_ms, double max_nodes, int exact, int score_diff) {
+EMSCRIPTEN_KEEPALIVE int cc_solve(const State* g, double max_ms, double max_nodes, int exact, int score_diff,
+                                  const uint32_t* moves, int n_moves) {
   if (g->phase != AWAIT_MOVE) return fail("読み切りは AWAIT_MOVE の局面");
   if (g->n_remaining > SOLVE_MAX_DECK) return fail("読み切りは山札が10枚以下の局面");
   if (!(max_ms >= 0) || !(max_nodes >= 0)) return fail("max_ms・max_nodes は0以上");
@@ -392,6 +401,11 @@ EMSCRIPTEN_KEEPALIVE int cc_solve(const State* g, double max_ms, double max_node
   cfg.threads = 1;
   cfg.exact = exact != 0;
   cfg.score_diff = score_diff != 0;
+  for (int i = 0; i < n_moves; ++i) {
+    if (!is_legal(*g, moves[i])) return fail("moves に合法でない手がある");
+    if (std::find(cfg.moves.begin(), cfg.moves.end(), moves[i]) != cfg.moves.end()) return fail("moves に同じ手がある");
+    cfg.moves.push_back(moves[i]);
+  }
   const SolveResult r = solve(*g, cfg);
   g_solve[0] = static_cast<double>(r.best_move);
   g_solve[1] = r.win_prob;

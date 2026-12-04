@@ -152,14 +152,28 @@ const commands = {
     return { sims, maxMs, heapBytes: cc.module.HEAPU8.length };
   },
 
-  // 読み切り
+  // 読み切り（局面は snapshot の hex）
   solve({ cases }) {
-    return cases.map(({ turns, maxNodes, exact, scoreDiff }) => {
-      const g = replay(turns);
-      const r = cc.solve(g, { maxNodes, exact, scoreDiff });
+    return cases.map(({ snap, ...opts }) => {
+      const g = cc.Game.fromSnapshot(Buffer.from(snap, "hex"));
+      const r = cc.solve(g, opts);
       g.free();
-      return { status: r.status, best: r.bestMove, win: r.winProb, diff: r.expectedScoreDiff };
+      return { status: r.status, best: r.bestMove, win: r.winProb, diff: r.expectedScoreDiff, nodes: r.nodes, ms: r.elapsedMs };
     });
+  },
+
+  // スナップショットの復元と取り出し（points は sym ごとの記録、back は WASM から取り出した hex）
+  snapshot({ snaps, bad }) {
+    const out = snaps.map((hex, i) => {
+      const g = cc.Game.fromSnapshot(Buffer.from(hex, "hex"));
+      const r = { point: point(g, i % 8), back: Buffer.from(g.snapshot()).toString("hex") };
+      g.free();
+      return r;
+    });
+    const errors = bad.map((hex) => {
+      try { cc.Game.fromSnapshot(Buffer.from(hex, "hex")); return null; } catch (e) { return e.message; }
+    });
+    return { out, errors, size: cc.stateSize };
   },
 
   // 先方の JS エンジンとの一致（先方の山札で乱択の対局を両方で進める）
