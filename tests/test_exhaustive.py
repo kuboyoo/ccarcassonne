@@ -1,7 +1,7 @@
 """合法手の網羅（DESIGN §6-4）。
 
 エンジンの表（FIT・SLOT など）や frontier を使わず（tests/naive.py）、盤上の全タイルの周囲の全マス
-× 4回転 × 断片を1つずつルールどおりに判定する。占有は盤全体の連結成分を自前の Union-Find で求める。
+× 4回転 × 断片を1つずつルールどおりに判定する。占有は、タイルを置いた後の盤全体の連結成分を自前の Union-Find で求めて見る。
 回転の重複は、回した結果の断片の集合が同一であること（＝置いた後の局面が同一）を確かめて、最小の回転へ寄せる。
 """
 
@@ -9,7 +9,7 @@ import json
 
 import pytest
 from conftest import DATA
-from naive import DIRS, RAW, ROT, Board, joined, piece_at, slot_of
+from naive import RAW, ROT, Board, piece_at, slot_of
 
 import ccarcassonne as cc
 
@@ -34,10 +34,11 @@ def test_rotations_match_reference():
 
 
 def naive_moves(g: cc.Game) -> set[int]:
+    """占有は、タイルを置いた後の盤で地物をつないでから、その断片の地物にミープルがいるかで見る（docs/RULES.md「占有の判定」）。"""
     if g.phase != cc.AWAIT_MOVE:
         return set()
     b = Board(g.tiles().tolist())
-    occupied = {b.find((x, y, piece_at(b.board[(x, y)], slot))) for _, x, y, slot in g.meeples().tolist()}
+    meeples = [(x, y, piece_at(b.board[(x, y)], slot)) for _, x, y, slot in g.meeples().tolist()]
     can = g.supply[g.player] > 0
     out = set()
     for x, y in b.frontier():
@@ -48,14 +49,10 @@ def naive_moves(g: cc.Game) -> set[int]:
             out.add(cc.pack_move(x, y, canon, 0))
             if not can:
                 continue
+            after = b.with_tile(x, y, g.cur_type, r)
+            occupied = {after.find(n) for n in meeples}
             for p in pieces:
-                touching = set()
-                for s, (dx, dy) in enumerate(DIRS):
-                    nb = b.board.get((x + dx, y + dy))
-                    for q in nb or ():
-                        if joined(p, q, s):
-                            touching.add(b.find((x + dx, y + dy, q)))
-                if not touching & occupied:
+                if after.find((x, y, p)) not in occupied:
                     out.add(cc.pack_move(x, y, canon, slot_of(p)))
     return out
 

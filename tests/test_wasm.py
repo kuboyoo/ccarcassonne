@@ -405,12 +405,29 @@ def test_snapshot_roundtrip():
         assert point(cc.Game.from_snapshot(bytes.fromhex(out["out"][i]["back"])), i % 8) == want[i]
 
 
+def test_apply_trusted():
+    """docs/RULES.md「占有の判定」の例の手: apply は拒み、applyTrusted は Python の apply_trusted と同じ局面にする。"""
+    from ccarcassonne import ucp
+
+    g = ucp.from_cpn("D0,0@0;J0,1@2;E0,-1@1+CE1;A-1,0@1+M0;S1,-1@1+FNNW1 / 0,0 / 0 / J / -")
+    m = cc.pack_move(1, 0, 1, 5)
+    out = node("trusted", snap=g.snapshot().hex(), move=m)
+    g.apply_trusted(m)
+    assert out["rejected"]
+    assert out["point"] == point(g, 0)
+
+
 @pytest.mark.skipif(not (RESEARCH / "web" / "carcassonne_engine.js").exists(), reason="carcassonne-research が要る")
 def test_research_js_engine():
-    """先方の JS エンジンと乱択の300局を同じ引き・同じ手で進め、毎手の合法手の集合・得点・手持ち・予測得点、終局が一致。"""
+    """先方の JS エンジンと乱択の300局を同じ引き・同じ手で進め、毎手の得点・手持ち・予測得点、終局が一致。
+
+    合法手の集合の差は「先方だけが合法」で、先方でタイルだけ置いた後にその断片の地物にミープルがいる手（docs/RULES.md
+    「占有の判定」）に限る。先方の乱択がその手を選んだら applyTrusted で適用する（docs/WASM.md「先方の履歴の再生」）。"""
     out = node("research", researchDir=str(RESEARCH), seeds=list(range(300)), meepleProbs=[0.3, 0.6, 0.9])
     assert out["mismatches"] == []
     assert out["games"] == 300 and out["moves"] > 300 * 60 and out["meeplesPlaced"] > 1000 and out["discards"] > 0
+    print("先方だけ合法の手", out["onlyTheirs"], "局面", out["diffPositions"], "/", out["moves"], "applyTrusted", out["trusted"])
+    assert out["onlyTheirs"] > 0 and out["diffPositions"] > 0
     for ours, theirs in out["finals"]:
         assert ours == theirs
     # 種類・向き（描画の PLAY_DATA.tiles の番号）は data/tiles.json と恒等

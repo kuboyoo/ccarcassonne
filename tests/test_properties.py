@@ -3,6 +3,7 @@
 import math
 
 import pytest
+from naive import Board, piece_at
 
 import ccarcassonne as cc
 from ccarcassonne import pack_move as mv
@@ -81,3 +82,29 @@ def test_meeples_return_at_game_end():
             assert all(0 <= s <= 7 for s in g.supply)
         assert list(g.supply) == [7, 7]
         assert sum(g.remaining) == 0
+
+
+@pytest.mark.parametrize("meeple_prob", [0.3, 0.9])
+def test_placed_meeple_is_alone_in_its_feature(meeple_prob):
+    """ミープルつきの合法手を置いた直後（得点の前）、その地物のミープルは置いた1個だけ（docs/RULES.md「占有の判定」）。
+
+    得点の前の状態はテスト側の独立実装（tests/naive.py）で作る: 着手前の盤にタイルを置いてつなぎ、着手前のミープルを数える。"""
+    placed = 0
+    for seed in range(100):
+        g = cc.Game()
+        rng = cc.Rng(seed)
+        while g.phase != cc.OVER:
+            g.draw_random(rng)
+            moves = g.legal_moves().tolist()
+            with_meeple = [m for m in moves if m & 15]
+            pool = with_meeple if with_meeple and rng.below(1000) < meeple_prob * 1000 else moves
+            m = pool[rng.below(len(pool))]
+            x, y, rot, slot = cc.unpack_move(m)
+            if slot:
+                after = Board(g.tiles().tolist()).with_tile(x, y, g.cur_type, rot)
+                root = after.find((x, y, piece_at(after.board[(x, y)], slot)))
+                others = [(mx, my, s) for _, mx, my, s in g.meeples().tolist()]
+                assert all(after.find((mx, my, piece_at(after.board[(mx, my)], s))) != root for mx, my, s in others), (seed, m)
+                placed += 1
+            g.apply(m)
+    assert placed > 1000

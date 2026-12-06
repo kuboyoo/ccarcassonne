@@ -194,6 +194,9 @@ EMSCRIPTEN_KEEPALIVE int cc_game_apply(State* g, uint32_t move) {
   return 0;
 }
 
+// 検証なし（Python の apply_trusted）。先方の履歴の再生用（docs/WASM.md「先方の履歴の再生」）。
+EMSCRIPTEN_KEEPALIVE void cc_game_apply_trusted(State* g, uint32_t move) { apply(*g, move); }
+
 EMSCRIPTEN_KEEPALIVE const int32_t* cc_game_info(const State* g) {
   int proj[2];
   projected_scores(*g, proj);

@@ -91,6 +91,8 @@ export async function loadCcarcassonne(moduleOptions = {}) {
     get phase() { return i32(M._cc_game_info(this.ptr), 1)[0]; }
     legalMoves() { const n = M._cc_game_legal(this.ptr); return u32(M._cc_out_u32(), n).slice(); }
     apply(move) { check(M._cc_game_apply(this.ptr, move >>> 0)); }
+    // 検証なし。先方の履歴の再生だけに使う（docs/WASM.md「先方の履歴の再生」）
+    applyTrusted(move) { M._cc_game_apply_trusted(this.ptr, move >>> 0); }
     info() {
       const a = i32(M._cc_game_info(this.ptr), 34);
       return {

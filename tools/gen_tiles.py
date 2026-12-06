@@ -228,6 +228,8 @@ def render() -> str:
         f"constexpr int8_t HALF_PIECE[{n}][4][8] = {_arr(per_variant(lambda v: v["half_piece"], [-1] * 8))};",
         f"constexpr int8_t SLOT_PIECE[{n}][4][{NUM_SLOTS}] = {_arr(per_variant(slot_piece, [-1] * NUM_SLOTS))};",
         f"constexpr int8_t MONASTERY_PIECE[{n}][4] = {_arr(per_variant(mon_piece, -1))};",
+        "// 草原の断片のビット（占有の判定の遅い道。docs/DESIGN.md「合法手生成」）",
+        f"constexpr uint8_t FIELD_PIECES[{n}][4] = {_arr(per_variant(lambda v: sum(1 << i for i, p in enumerate(v['pieces']) if p['kind'] == FIELD), 0))};",
         "",
         "// [type][rot][piece]",
         f"constexpr uint8_t KIND[{n}][4][{MAX_PIECES}] = {_arr(per_piece(lambda p: p['kind'], 0))};",

@@ -176,6 +176,17 @@ const commands = {
     return { out, errors, size: cc.stateSize };
   },
 
+  // 検証つき apply が拒む手を applyTrusted で適用する（局面は snapshot の hex）
+  trusted({ snap, move }) {
+    const g = cc.Game.fromSnapshot(Buffer.from(snap, "hex"));
+    let rejected = false;
+    try { g.apply(move); } catch (e) { rejected = true; }
+    g.applyTrusted(move);
+    const r = { rejected, point: point(g, 0) };
+    g.free();
+    return r;
+  },
+
   // 先方の JS エンジンとの一致（先方の山札で乱択の対局を両方で進める）
   async research({ researchDir, seeds, meepleProbs }) {
     const require = createRequire(import.meta.url);
@@ -188,8 +199,15 @@ const commands = {
     const tiles = data.tiles.map((t) => [t.id, t.count, t.variants.length]);
     const rng = new api.Rng(12345);
     const mismatches = [];
-    let moves = 0, discards = 0, meeplesPlaced = 0;
+    let moves = 0, discards = 0, meeplesPlaced = 0, onlyTheirs = 0, diffPositions = 0, trusted = 0;
     const finals = [];
+    // 先方のエンジンでタイルだけ置いた後、断片 piece の地物にミープルがいるか（docs/RULES.md「占有の判定」。先方自身の状態で）
+    const taken = (S, [cell, g, piece]) => {
+      const X = api.copyState(S);
+      engine.placeTile(X, cell, g);
+      const r = api.find(X.parent, (X.grid[cell] - 1) * engine.P + piece);
+      return X.meep[r * 2] + X.meep[r * 2 + 1] > 0;
+    };
     for (const seed of seeds) {
       const meepleProb = meepleProbs[seed % meepleProbs.length];
       const S = engine.newGame(engine.shuffledDeck(seed));
@@ -208,13 +226,18 @@ const commands = {
       while (S.sc[api.SC_OVER] === 0) {
         const info = g.info();
         if (g.phase !== 1 || info.curType !== S.sc[api.SC_CUR]) { bad("引き", [g.phase, info.curType, S.sc[api.SC_CUR]]); break; }
-        const theirs = engine.legalMoves(S).map((m) => bridge.toMove(m)).sort((a, b) => a - b);
-        const ours = Array.from(g.legalMoves()).sort((a, b) => a - b);
-        if (theirs.length !== ours.length || theirs.some((m, i) => m !== ours[i])) {
-          const a = new Set(theirs), b = new Set(ours);
-          bad("合法手", { onlyTheirs: theirs.filter((m) => !b.has(m)).map(cc.unpackMove), onlyOurs: ours.filter((m) => !a.has(m)).map(cc.unpackMove) });
+        // 合法手の差は「先方だけが合法」で、先方でタイルだけ置いた後にその地物にミープルがいる手に限る
+        const theirsRaw = engine.legalMoves(S);
+        const theirs = new Set(theirsRaw.map((m) => bridge.toMove(m)));
+        const ours = new Set(g.legalMoves());
+        const extra = theirsRaw.filter((m) => !ours.has(bridge.toMove(m)));
+        const onlyOurs = [...ours].filter((m) => !theirs.has(m));
+        if (onlyOurs.length > 0 || extra.some((m) => m[2] < 0 || !taken(S, m))) {
+          bad("合法手", { onlyTheirs: extra.map((m) => cc.unpackMove(bridge.toMove(m))), onlyOurs: onlyOurs.map(cc.unpackMove) });
           break;
         }
+        onlyTheirs += extra.length;
+        diffPositions += extra.length > 0;
         // 先方の乱択（配置は一様、ミープルは確率 meepleProb）で選び、こちらへ変換して両方を進める
         engine.rng = rng;
         const m = engine.randomMove(S, meepleProb);
@@ -223,7 +246,11 @@ const commands = {
         if (back[0] !== m[0] || back[1] !== m[1] || back[2] !== m[2]) { bad("逆変換", [m, back]); break; }
         meeplesPlaced += m[2] >= 0;
         engine.applyMove(S, m[0], m[1], m[2]);
-        g.apply(mv);
+        if (ours.has(mv)) g.apply(mv);
+        else {
+          g.applyTrusted(mv);  // 先方の履歴の再生（docs/WASM.md「先方の履歴の再生」）
+          trusted++;
+        }
         moves++;
         sync();
         const after = g.info();
@@ -237,7 +264,7 @@ const commands = {
       finals.push([g.info().scores, [S.sc[api.SC_S0], S.sc[api.SC_S0 + 1]]]);
       g.free();
     }
-    return { tiles, games: seeds.length, moves, discards, meeplesPlaced, mismatches, finals };
+    return { tiles, games: seeds.length, moves, discards, meeplesPlaced, onlyTheirs, diffPositions, trusted, mismatches, finals };
   },
 };
 

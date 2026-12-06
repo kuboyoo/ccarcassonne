@@ -6,7 +6,9 @@
 - variants_reference.json: 参照の全 Variant の中身
 - traces_full.jsonl.gz: 合法手の全一覧つき30局
 - traces_hash.jsonl.gz: 合法手はハッシュだけの1,000局
-ミープルを置く確率は 0.3 と 0.9 を半数ずつ。
+ミープルを置く確率は 0.3 と 0.9 を半数ずつ。先方の合法手の判定は規則より緩い（docs/RULES.md「占有の判定」）ので、
+先方のエンジンでタイルだけ置いた後に断片の地物にミープルがいる手を先方自身の状態で除き、除いた集合を基準とし、
+手もそこから選ぶ。除いた手は excluded（全一覧の局）・n_excluded（ハッシュの局）に記録する。
 """
 
 from __future__ import annotations
@@ -75,7 +77,8 @@ def variants_reference(ts) -> dict:
 
 
 def play(args: tuple[int, float, bool]) -> dict:
-    from carcassonne.state import State
+    """先方の Python エンジンで1局。先方の合法手から、規則では置けない手を先方自身の状態で除いた集合で打つ。"""
+    from carcassonne.state import Move, State
 
     seed, meeple_prob, full = args
     s = State.new_game(seed)
@@ -85,19 +88,36 @@ def play(args: tuple[int, float, bool]) -> dict:
         v = s.ts.types[s.current].variants[m.variant]
         return pack_move(m.x, m.y, m.variant, 0 if m.piece is None else slot_of(v.pieces[m.piece]))
 
+    def taken_pieces(x: int, y: int, vi: int) -> set[int]:
+        """先方のエンジンでタイルだけ置いた後、地物にミープルがいる断片（docs/RULES.md「占有の判定」）。"""
+        c = s.copy()
+        c._put_tile((x, y), c.current, vi)
+        return {pi for pi, n in enumerate(c.tile_nodes[(x, y)]) if any(c.meeples[c._find(n)])}
+
     game = {"seed": seed, "meeple_prob": meeple_prob, "disc": list(s.discarded), "draw": s.current, "steps": []}
     while not s.over:
-        legal = [packed(m) for m in s.legal_moves()]
-        m = s.random_move(rng, meeple_prob)
+        taken = {(x, y, vi): taken_pieces(x, y, vi) for x, y, vi in s.placements()}
+        legal, excluded = [], []
+        for m in s.legal_moves():
+            (excluded if m.piece in taken[(m.x, m.y, m.variant)] else legal).append(m)
+        # 配置は一様、ミープルは確率 meeple_prob で置ける断片から一様（先方の random_move と同じ形）
+        x, y, vi = rng.choice(sorted(taken))
+        free = [m.piece for m in legal if (m.x, m.y, m.variant) == (x, y, vi) and m.piece is not None]
+        piece = rng.choice(free) if free and rng.random() < meeple_prob else None
+        m = Move(x, y, vi, piece)
         move = packed(m)
+        legal_packed = [packed(m) for m in legal]
+        excluded_packed = sorted(packed(m) for m in excluded)
         nd = len(s.discarded)
         s.apply(m)
         step = {"move": move}
         if full:
-            step["legal"] = sorted(legal)
+            step["legal"] = sorted(legal_packed)
+            step["excluded"] = excluded_packed
         else:
-            step["n_legal"] = len(legal)
-            step["legal_hash"] = legal_hash(legal)
+            step["n_legal"] = len(legal_packed)
+            step["legal_hash"] = legal_hash(legal_packed)
+            step["n_excluded"] = len(excluded_packed)
         step.update(
             scores=list(s.scores),
             supply=list(s.supply),
@@ -128,8 +148,13 @@ def main() -> None:
     full = [(seed, 0.3 if seed < 15 else 0.9, True) for seed in range(30)]
     hashed = [(seed, 0.3 if seed < 1500 else 0.9, False) for seed in range(1000, 2000)]
     with Pool(initializer=sys.path.insert, initargs=(0, str(Path(a.research) / "src"))) as pool:
-        write_jsonl_gz(OUT / "traces_full.jsonl.gz", pool.map(play, full))
-        write_jsonl_gz(OUT / "traces_hash.jsonl.gz", pool.map(play, hashed, chunksize=8))
+        for name, args, chunk in (("traces_full.jsonl.gz", full, 1), ("traces_hash.jsonl.gz", hashed, 8)):
+            games = pool.map(play, args, chunksize=chunk)
+            write_jsonl_gz(OUT / name, games)
+            steps = [st for g in games for st in g["steps"]]
+            n_ex = [len(st["excluded"]) if "excluded" in st else st["n_excluded"] for st in steps]
+            n_legal = sum(len(st["legal"]) if "legal" in st else st["n_legal"] for st in steps)
+            print(f"{name}: 除いた手 {sum(n_ex)}（局面 {sum(x > 0 for x in n_ex)} / {len(steps)}、合法手 {n_legal}）")
     for p in sorted(OUT.iterdir()):
         print(p.name, p.stat().st_size)
 

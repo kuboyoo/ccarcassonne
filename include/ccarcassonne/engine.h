@@ -114,20 +114,90 @@ inline bool occupied(const State& s, int node) {
   return (m[0] | m[1]) != 0;
 }
 
-// frontier のマス i の4辺の隣の地物が占有されているか（辺4bit・半辺8bit）。回転に依存しない。
-inline void occupancy(const State& s, int i, unsigned& occ_side, unsigned& occ_half) {
-  occ_side = occ_half = 0;
+// frontier のマス i の4辺の隣の地物（回転に依存しない）。
+struct Around {
+  unsigned occ_side, occ_half;  // 占有された隣の地物に接する辺（4bit）・半辺（8bit）
+  unsigned shared;              // 空きの隣の草原のうち2つ以上の半辺に接するものの半辺（occ_half が 0 なら求めず 0）
+};
+
+// 半辺ごとの隣の草原の代表（隣の草原がなければ NO_NODE）。
+inline void half_comps(const State& s, int i, uint16_t comp[8]) {
+  for (int side = 0; side < 4; ++side) {
+    int u = s.f_nb[i][side];
+    for (int h = 0; h < 2; ++h) {
+      int hp = u == NO_TILE ? -1 : HALF_PIECE[s.tile_type[u]][s.tile_rot[u]][((side + 2) & 3) * 2 + 1 - h];
+      comp[side * 2 + h] = hp < 0 ? NO_NODE : s.comp[s.tile_base[u] + hp];
+    }
+  }
+}
+
+inline void occupancy(const State& s, int i, Around& a) {
+  a.occ_side = a.occ_half = a.shared = 0;
+  unsigned halves = 0;
+  uint16_t comp[8];
   for (int side = 0; side < 4; ++side) {
     int u = s.f_nb[i][side];
     if (u == NO_TILE) continue;
     int ut = s.tile_type[u], ur = s.tile_rot[u], ub = s.tile_base[u], os = (side + 2) & 3;
     int sp = SIDE_PIECE[ut][ur][os];
-    if (sp >= 0 && occupied(s, ub + sp)) occ_side |= 1u << side;
+    if (sp >= 0 && occupied(s, ub + sp)) a.occ_side |= 1u << side;
     for (int h = 0; h < 2; ++h) {
       int hp = HALF_PIECE[ut][ur][os * 2 + 1 - h];
-      if (hp >= 0 && occupied(s, ub + hp)) occ_half |= 1u << (side * 2 + h);
+      if (hp < 0) continue;
+      const int b = side * 2 + h;
+      comp[b] = s.comp[ub + hp];
+      halves |= 1u << b;
+      if (occupied(s, ub + hp)) a.occ_half |= 1u << b;
     }
   }
+  if (!a.occ_half) return;
+  const unsigned free_halves = halves & ~a.occ_half;
+  for (unsigned x = free_halves; x; x &= x - 1)
+    for (unsigned y = x & (x - 1); y; y &= y - 1)
+      if (comp[__builtin_ctz(x)] == comp[__builtin_ctz(y)]) a.shared |= (x & -x) | (y & -y);
+}
+
+// 遅い道（docs/DESIGN.md「合法手生成」）: 直接の判定で置けない草原の断片 blocked と置ける草原の断片 open があるとき、
+// 置いた後に半辺の隣の草原を共有して blocked とつながる（閉包まで）open の断片のビット。稀なので呼び出しの外に出す。
+// shared は Around::shared。
+[[gnu::noinline, gnu::cold]] inline unsigned linked_fields(const State& s, int i, int type, int rot, unsigned blocked,
+                                                         unsigned open, unsigned shared) {
+  uint16_t comp[8];
+  half_comps(s, i, comp);
+  unsigned bh = 0;  // 置けない断片の半辺
+  for (unsigned b = blocked; b; b &= b - 1) bh |= HALF_MASK[type][rot][__builtin_ctz(b)];
+  unsigned out = 0;
+  for (bool grew = true; grew;) {
+    grew = false;
+    for (unsigned o = open & ~out; o; o &= o - 1) {
+      const int p = __builtin_ctz(o);
+      const unsigned hm = HALF_MASK[type][rot][p];
+      bool linked = false;
+      for (unsigned x = hm & shared; x && !linked; x &= x - 1)
+        for (unsigned y = bh & shared; y && !linked; y &= y - 1)
+          linked = comp[__builtin_ctz(x)] == comp[__builtin_ctz(y)];
+      if (linked) {
+        out |= 1u << p;
+        bh |= hm;
+        grew = true;
+      }
+    }
+  }
+  return out;
+}
+
+// type を回転 rot で frontier のマス i に置くとき、ミープルを置ける断片のビット（gen_moves と is_legal が共有する唯一の判定）。
+// a はそのマスの occupancy で、rot は置ける回転であること（辺がかみ合うので、占有の辺・半辺にはこのタイルの同じ種類の
+// 断片がある）。占有は置いた後のつながった範囲で見る（docs/RULES.md「占有の判定」）。
+inline unsigned free_pieces(const State& s, int i, const Around& a, int type, int rot) {
+  unsigned hit = 0, fields_hit = 0;
+  for (unsigned b = a.occ_side; b; b &= b - 1) hit |= 1u << SIDE_PIECE[type][rot][__builtin_ctz(b)];
+  for (unsigned b = a.occ_half; b; b &= b - 1) fields_hit |= 1u << HALF_PIECE[type][rot][__builtin_ctz(b)];
+  unsigned ok = ((1u << NUM_PIECES[type][rot]) - 1) & ~(hit | fields_hit);
+  const unsigned open = FIELD_PIECES[type][rot] & ok;  // 直接の判定で置ける草原の断片
+  if (__builtin_expect(a.shared != 0, 0) && fields_hit && open)
+    ok &= ~linked_fields(s, i, type, rot, fields_hit, open, a.shared);
+  return ok;
 }
 
 inline int piece_of(const State& s, int node, int& type, int& rot) {
@@ -411,17 +481,16 @@ inline int gen_moves(const State& s, uint32_t* out) {
   for (int i = 0; i < s.n_frontier; ++i) {
     unsigned rots = FIT[s.f_req[i]][type];
     if (!rots) continue;
-    unsigned occ_side = 0, occ_half = 0;
-    if (can) detail::occupancy(s, i, occ_side, occ_half);
+    detail::Around around{0, 0, 0};
+    if (can) detail::occupancy(s, i, around);
     uint32_t cm = static_cast<uint32_t>(s.f_cell[i]) << 6;
     for (; rots; rots &= rots - 1) {
       int rot = __builtin_ctz(rots);
       uint32_t m = cm | (rot << 4);
       out[n++] = m;
       if (!can) continue;
-      for (int p = 0, np = NUM_PIECES[type][rot]; p < np; ++p)
-        if (!(SIDE_MASK[type][rot][p] & occ_side) && !(HALF_MASK[type][rot][p] & occ_half))
-          out[n++] = m | SLOT[type][rot][p];
+      for (unsigned ok = detail::free_pieces(s, i, around, type, rot); ok; ok &= ok - 1)
+        out[n++] = m | SLOT[type][rot][__builtin_ctz(ok)];
     }
   }
   return n;
@@ -441,9 +510,9 @@ inline bool is_legal(const State& s, uint32_t m) {
   if (slot == 0) return true;
   int p = SLOT_PIECE[type][rot][slot];
   if (p < 0 || s.supply[s.player] == 0) return false;
-  unsigned occ_side, occ_half;
-  detail::occupancy(s, i, occ_side, occ_half);
-  return !(SIDE_MASK[type][rot][p] & occ_side) && !(HALF_MASK[type][rot][p] & occ_half);
+  detail::Around around;
+  detail::occupancy(s, i, around);
+  return detail::free_pieces(s, i, around, type, rot) >> p & 1;
 }
 
 namespace detail {

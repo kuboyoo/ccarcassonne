@@ -13,7 +13,7 @@ emcmake cmake -S . -B build/wasm && cmake --build build/wasm -j
 
 - 成果物（`build/wasm/`、コミットしない）: `ccarcassonne_core.mjs`（MODULARIZE した ES モジュール）・`ccarcassonne_core.wasm`・
   包みの `ccarcassonne.mjs`・先方の JS エンジンとの変換 `research.mjs`（後の2つは `wasm/` の写し）。ページへはこの4つを置く。
-- 大きさ（2026-12-04）: `ccarcassonne_core.wasm` 153,687 バイト、`ccarcassonne_core.mjs` 約 9.9 KB。
+- 大きさ（2026-12-06）: `ccarcassonne_core.wasm` 155,127 バイト、`ccarcassonne_core.mjs` 10,165 バイト。
 - 対象は Emscripten の toolchain で `emcmake cmake` したときだけ作る（`CMakeLists.txt` の `if(EMSCRIPTEN)`）。通常のビルド・
   Python の拡張には影響しない。
 - `-O3`、pthread なし（SharedArrayBuffer が使えない前提）、`ALLOW_MEMORY_GROWTH`、`FILESYSTEM=0`、`ENVIRONMENT=web,worker,node`。
@@ -50,6 +50,7 @@ emcmake cmake -S . -B build/wasm && cmake --build build/wasm -j
 | `int cc_game_draw(g, type)` | 引いた種類を渡す。置ければ引いて 1（AWAIT_MOVE）、置けなければ捨てて 0（AWAIT_DRAW のまま）。残っていない・引く局面でない・範囲外は −1 |
 | `int cc_game_legal(g)` | 合法手の数。手は `cc_out_u32()` に `gen_moves` の順（＝ Python の `legal_moves()`）。AWAIT_MOVE でなければ 0 |
 | `int cc_game_apply(g, move)` | 検証つきの着手（Python の `apply`）。0、不正なら −1 |
+| `void cc_game_apply_trusted(g, move)` | 検証なしの着手（Python の `apply_trusted`）。先方の履歴の再生用（下の「先方の履歴の再生」）。不正な手を渡した結果は未定義 |
 | `const int32_t* cc_game_info(g)` | 34要素: phase・player・cur_type・score[2]・supply[2]・projected[2]・n_tiles・remaining[24]。終局後の score が最終得点（projected も同じ） |
 | `int cc_game_winner(g)` | 勝者 0・1（`winner`。同点は後手の 1）。終局でなければ −1 |
 | `int cc_game_tiles(g)` | 置いたタイルの数 n。`cc_out_i32()` に [n,4] の x・y・type・rot（置いた順。Python の `tiles()`） |
@@ -158,6 +159,7 @@ g.draw(type);                                 // true: 引いた、false: 置け
 g.drawRandom(Math.random);                    // 山札の残りから一様に引き、置けなければ捨てて繰り返す（自前で山札を持たないとき）
 g.legalMoves();                               // Uint32Array（写し）
 g.apply(move);  g.info();                     // {phase, player, curType, scores, supply, projected, nTiles, remaining}
+g.applyTrusted(move);                         // 検証なし（先方の履歴の再生だけに使う。下の「先方の履歴の再生」）
 g.tiles(); g.meeples();                       // Int32Array [n*4]（写し）
 g.winner();                                   // 終局の勝者 0・1（同点は後手の 1。終局でなければ例外）。cc.rulesVersion は規則の版
 
@@ -199,6 +201,15 @@ cc.solve(g, { moves: [m], scoreDiff: false, maxMs: 1000 });                  // 
 断片ごとの slot を「都市・道は 1 + 最小の辺、草原は 5 + 最小の半辺、修道院は 13」で作り、こちらの表と全部一致することを確かめる
 （違えば例外）。`toMove([cell, g, piece])`・`fromMove(move, type)`・`drawsSince(S, drawIndex)`（先方の山札から取られた種類の列。
 捨てた種類、最後が引いた種類）を持つ。
+
+### 先方の履歴の再生
+
+先方の JS エンジン（対局ページ）は、ミープルを置ける条件を「断片が直接接する隣の地物」だけで見るため、規則では置けない手
+（同じタイルの別の草原の断片を経由して占有された草原とつながる草原へ置く手。`docs/RULES.md`「占有の判定」）を人に許す。
+こちらの `apply`（検証つき）はその手を不正として拒むので、**先方の履歴（対局ページの棋譜など）を再生するときは
+`applyTrusted` を使う**。着手の意味（配置 → ミープル → 得点）は先方と同じなので、再生した局面・得点は先方と一致する。
+`applyTrusted` に渡してよいのは、その局面で先方が合法とした手だけ（配置は合法で、断片の番号が範囲内）。AI の手や人の入力を
+こちらの規則で確かめるときは `apply`・`legalMoves` を使う。
 
 | type | 記号 | id | 枚数 | 向きの数 |
 |---|---|---|---|---|
@@ -253,8 +264,11 @@ node の側は `tests/wasm/driver.mjs`（JSON を受けて JSON を返す）。
 - スナップショット: 乱択の対局のいろいろな点（AWAIT_DRAW・AWAIT_MOVE・OVER）の Python の snapshot を WASM で復元し、info・タイル・
   ミープル・合法手・観測が Python と一致し、WASM の snapshot が元のバイト列と同じ。大きさの違うバイト列は失敗。
 - 先方の JS エンジンとの一致: node で先方の `web/carcassonne_engine.js` と `docs/play_data.js` を読み（読むだけ）、先方の山札で
-  乱択の300局を両方で進め、毎手の合法手の集合（変換後）・得点・手持ち・予測得点、終局の最終得点が一致（carcassonne-research が
-  無ければ skip）。
+  乱択の300局を両方で進め（先方の乱択の手は、こちらでも合法なら `apply`、先方だけが合法なら `applyTrusted` で適用）、毎手の得点・手持ち・予測得点、終局の最終得点が一致
+  （carcassonne-research が無ければ skip）。合法手の集合（変換後）の差は「先方だけが合法」の手に限り、どれも先方のエンジンで
+  タイルだけ置いた（`placeTile`）後にその断片の地物にミープルがいる手（`docs/RULES.md`「占有の判定」）。差の数も記録する
+  （2026-12-06: 300局の 21,292 局面のうち 43 局面で計45手。先方の乱択がその手を選んだことはなく、`applyTrusted` は下の場面で確かめる）。
+- `applyTrusted`: `docs/RULES.md`「占有の判定」の例の手を、`apply` は拒み、`applyTrusted` は Python の `apply_trusted` と同じ局面にする。
 
 ## 速さ（node、1スレッド）
 

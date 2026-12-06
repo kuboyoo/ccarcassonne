@@ -115,6 +115,15 @@
 - 2026-12-04: WASM に局面の復元（`cc_game_from_snapshot`・`Game.fromSnapshot`。native と `State` の配置が同じことをテストで確認）と
   読み切りの根の手の限定（`cc.solve(g, {moves})`）を足し、`bench/wasm_solve.mjs` で WASM（node、1スレッド）の読み切りの時間を測った
   （docs/WASM.md「読み切りの時間」）。学習側の局面の r = 3 で勝つ確率まで 1 秒以内が 96.5%、全局面で native と一致。
+- 2026-12-06: 合法手生成の不具合を直した。ミープルを置ける条件の占有を、断片が直接接する隣の地物だけでなく、タイルを置いた後の
+  つながった範囲で見る（docs/RULES.md「占有の判定」。同じタイルの別の草原の断片を経由して占有された草原とつながる場合を
+  見落としていた。起きるのは草原だけで、タイル定義から確かめるテストを足した）。`gen_moves` と `is_legal` は同じ判定
+  `detail::free_pieces` を使い、遅い道は稀なときだけ（docs/DESIGN.md「合法手生成」）。`apply`・`apply_trusted` と `RULES_VERSION` は
+  変えない。先方（carcassonne-research の Python・JS）も同じ手を合法にしていたので、基準の棋譜は先方の合法手からその手を
+  先方自身の状態で除いて作り直した（1,030局で除いた手 143）。WASM に先方の履歴の再生用の `cc_game_apply_trusted`・
+  `Game.applyTrusted` を足した（docs/WASM.md「先方の履歴の再生」）。頻度（旧判定だけが合法にする手。各3,000局）: 乱択（全合法手から一様）で
+  局面の 0.070%・全合法手の 0.0019%、貪欲法（ε = 0、meeple_cost = 0）で局面の 0.055%・全合法手の 0.0013%。乱択の対局の速さは
+  揺れの範囲で変わらず、決まった局面の `gen_moves` は約1割遅い（docs/DESIGN.md §10）。
 
 ## 効果測定（M3 の完了後に行う）
 

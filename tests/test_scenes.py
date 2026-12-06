@@ -7,6 +7,7 @@ import pytest
 
 import ccarcassonne as cc
 from ccarcassonne import pack_move as mv
+from ccarcassonne import ucp
 
 BENT_ROAD, CHAPEL, CHAPEL_ROAD = 0, 1, 2
 CITY_DIAG = 9  # city_diagonal_top_right: 都市 N,E
@@ -139,6 +140,25 @@ def test_field_counts_each_completed_city_once():
     assert g.projected_scores() == (0, 3)
     play(g, CHAPEL, 1, 1, 0)  # 草原が (0,1) の草原ともつながり、同じ都市に2つの断片で接する
     assert g.projected_scores() == (0, 3)
+
+
+def test_field_joined_through_another_piece_is_occupied():
+    """docs/RULES.md「占有の判定」の例: 置いた後に同じタイルの別の草原の断片を経由して占有された草原とつながる断片には置けない。"""
+    g = ucp.from_cpn("D0,0@0;J0,1@2;E0,-1@1+CE1;A-1,0@1+M0;S1,-1@1+FNNW1 / 0,0 / 0 / J / -")
+    nnw, ssw = mv(1, 0, 1, field(0)), mv(1, 0, 1, field(5))
+    assert ucp.format_move(nnw, g.cur_type) == "1,0@1+FNNW"
+    assert not g.is_legal(ssw)  # 直接、後手の農夫の草原に接する
+    assert not g.is_legal(nnw)  # 直接接する草原は空きだが、FSSW を経由して後手の農夫の草原とつながる
+    legal = set(g.legal_moves().tolist())
+    assert nnw not in legal and ssw not in legal
+    assert {mv(1, 0, 1, s) for s in (0, E, S)} <= legal  # 置かない手、都市、道は置ける
+    with pytest.raises(ValueError):
+        g.apply(nnw)
+    # 検証なしの適用（先方の履歴の再生）は先方と同じ意味で置ける。置いた後は同じ草原に両者の農夫がいる
+    g.apply_trusted(nnw)
+    bd = g.projected_breakdown()
+    assert bd[:, 4].tolist() == [3, 3]  # 同数で両者が満点
+    assert bd[:, 5].tolist() == [1, 1]  # 農夫が1人ずつ
 
 
 def test_no_meeple_without_supply():

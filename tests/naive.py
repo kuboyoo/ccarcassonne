@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 from pathlib import Path
 
@@ -77,21 +78,40 @@ class Board:
     """置かれたタイル（x, y, type, rot の列）の盤全体の地物。断片は (x, y, piece)。"""
 
     def __init__(self, tiles):
-        self.tiles = [tuple(t) for t in tiles]
-        self.board = {(x, y): ROT[t][r][0] for x, y, t, r in self.tiles}
-        self.parent = {(x, y, p): (x, y, p) for (x, y), ps in self.board.items() for p in ps}
-        for (x, y), pieces in self.board.items():
-            for s, (dx, dy) in enumerate(DIRS):
-                nb = self.board.get((x + dx, y + dy))
-                if nb is None:
-                    continue
+        self.tiles = []
+        self.board: dict = {}
+        self.parent: dict = {}
+        for x, y, t, r in tiles:
+            self._put(x, y, t, r)
+
+    def _put(self, x, y, t, r) -> None:
+        """タイルを置き、断片を隣のタイルの断片とつなぐ。"""
+        pieces = ROT[t][r][0]
+        self.tiles.append((x, y, t, r))
+        self.board[(x, y)] = pieces
+        for p in pieces:
+            self.parent[(x, y, p)] = (x, y, p)
+        for s, (dx, dy) in enumerate(DIRS):
+            for q in self.board.get((x + dx, y + dy)) or ():
                 for p in pieces:
-                    for q in nb:
-                        if joined(p, q, s):
-                            self.parent[self.find((x, y, p))] = self.find((x + dx, y + dy, q))
-        self.members: dict = {}
+                    if joined(p, q, s):
+                        self.parent[self.find((x, y, p))] = self.find((x + dx, y + dy, q))
+
+    def with_tile(self, x, y, t, r) -> "Board":
+        """タイル1枚を置いた後の盤（自分は変えない）。"""
+        b = Board(())
+        b.tiles = list(self.tiles)
+        b.board = dict(self.board)
+        b.parent = dict(self.parent)
+        b._put(x, y, t, r)
+        return b
+
+    @functools.cached_property
+    def members(self) -> dict:
+        out: dict = {}
         for node in self.parent:
-            self.members.setdefault(self.find(node), []).append(node)
+            out.setdefault(self.find(node), []).append(node)
+        return out
 
     def find(self, a):
         while self.parent[a] != a:
