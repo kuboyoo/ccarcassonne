@@ -110,7 +110,6 @@ struct Worker {
   int winner_of(int64_t d) const { return winner_by_margin(me == 0 ? d : -d); }
   // 終局の得点差 d（me から見る）の、山札 0 枚での値（W は勝ち 1・負け 0）。
   int64_t final_u(int64_t d) const { return (winner_of(d) == me ? big : 0) + (dmax ? d : 0); }
-  int64_t terminal_u(const State& s) const { return fact[s.n_remaining] * final_u(s.score[me] - s.score[me ^ 1]); }
 
   // 深さ k の局面の合法手を並べて keys(k) に入れ、数を返す。
   int ordered_moves(int k) {
@@ -178,10 +177,10 @@ struct Worker {
   }
 
   // ---- 厳密値: U（fail-soft の α-β と Star1） ----
-  int64_t value(int k, int64_t alpha, int64_t beta) {
+  // n はまだ引いていない枚数。配置不能で終局すると State の山札は空になるが、残る並べ方は n! 通り。
+  int64_t value(int k, int n, int64_t alpha, int64_t beta) {
     State& s = st[k];
-    if (s.phase == OVER) return terminal_u(s);
-    const int n = s.n_remaining;
+    if (s.phase == OVER) return fact[n] * final_u(s.score[me] - s.score[me ^ 1]);
     if (s.phase == AWAIT_DRAW) return chance(k, n, alpha, beta);
     const bool maxi = s.player == me;
     if (!prune) alpha = lo(n) - 1, beta = hi(n) + 1;
@@ -198,10 +197,10 @@ struct Worker {
       apply(c, key_move(k, i));
       tick();
       if (maxi) {
-        best = std::max(best, value(k + 1, std::max(alpha, best), beta));
+        best = std::max(best, value(k + 1, n, std::max(alpha, best), beta));
         if (prune && (best >= beta || best >= hi(n))) break;
       } else {
-        best = std::min(best, value(k + 1, alpha, std::min(beta, best)));
+        best = std::min(best, value(k + 1, n, alpha, std::min(beta, best)));
         if (prune && (best <= alpha || best <= lo(n))) break;
       }
     }
@@ -232,7 +231,7 @@ struct Worker {
         a = std::max(a, floor_div(alpha - sum - rest * uc, c));
         b = std::min(b, ceil_div(beta - sum - rest * lc, c));
       }
-      const int64_t v = value(k + 1, a, b);
+      const int64_t v = value(k + 1, n - 1, a, b);
       sum += c * v;
       if (prune && v <= a) return sum + rest * uc;
       if (prune && v >= b) return sum + rest * lc;
@@ -285,7 +284,7 @@ inline std::vector<int64_t> root_values(std::vector<Worker>& ws, int n, Enter en
       [&](Worker& w, int i) {
         int64_t& l = low[&w - ws.data()];
         enter(w, i);
-        const int64_t v = w.value(0, l, hi + 1);
+        const int64_t v = w.value(0, deck, l, hi + 1);
         if (v > l) {
           val[i] = v;
           if (prune) l = v;
