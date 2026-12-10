@@ -170,6 +170,17 @@ def unplaceable_boards(r):
     return out
 
 
+def test_early_end_counts_all_remaining_orders():
+    """残り 3 枚。2 枚を残して終局する勝ち筋を 1 通りと数えると、勝率 1/3 の次善手を選ぶ。"""
+    g = cc.from_cpn((ROOT / "tests/data/early_endgame.cpn").read_text().strip())
+    best_move = cc.pack_move(0, 5, 2, 0)
+    result = solve(g, score_diff=False)
+    assert (result["win_prob"], result["best_move"]) == (0.5, best_move)
+    values = move_values(g)
+    check_against_naive(g, result, score_diff=False, values=values)
+    check_against_naive(g, values=values)
+
+
 def test_scene_only_unplaceable_tile_left():
     """山札に置けない種類が1枚だけ: 置いた後も置けなければ即終局、置けるようになれば相手が最後の1枚を置く。"""
     ended = 0
